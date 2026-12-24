@@ -1,11 +1,11 @@
 import type { TrackRoles } from '../firebase/signals'
 
-const SCREEN_AUDIO_BITRATE = 128_000
+export const SCREEN_AUDIO_BITRATE = 128_000
 
-export async function configureScreenAudio(sender: RTCRtpSender) {
+export async function configureScreenAudio(sender: RTCRtpSender, maxBitrate = SCREEN_AUDIO_BITRATE) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
-  for (const encoding of parameters.encodings) encoding.maxBitrate = SCREEN_AUDIO_BITRATE
+  for (const encoding of parameters.encodings) encoding.maxBitrate = maxBitrate
   await sender.setParameters(parameters).catch(() => {})
 }
 

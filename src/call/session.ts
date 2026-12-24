@@ -62,10 +62,10 @@ export class CallSession {
     }
     if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps) {
       const screen = this.view.screen
-      const fpsChanged = previous.screenFps !== settings.screenFps
+      const needsTrackChange = previous.screenFps !== settings.screenFps || settings.screenResolution === 'native'
       void applyTrackConstraints(screen, settings, 'screen').then(applied => {
-        if (!applied && fpsChanged && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
-          this.update({ notice: 'Your browser could not change screen frame rate. Stop sharing and start again to apply it.' })
+        if (!applied && needsTrackChange && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
+          this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
         }
       })
     }

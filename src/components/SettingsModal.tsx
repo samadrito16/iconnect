@@ -8,9 +8,12 @@ import {
 type Option<T extends string | number> = { value: T; label: string }
 
 const screenResolutionOptions: Option<ScreenResolution>[] = [
-  { value: 'auto', label: 'Auto (Adaptive up to 1080p)' },
-  { value: '720p', label: '720p (1280 × 720)' },
+  { value: 'auto', label: 'Auto (1440p / MacBook)' },
+  { value: 'native', label: 'Native (source size)' },
   { value: '1080p', label: '1080p (1920 × 1080)' },
+  { value: '1440p', label: '1440p (2560 × 1440)' },
+  { value: 'macbook', label: 'MacBook (2560 × 1600)' },
+  { value: '4k', label: '4K (3840 × 2160)' },
 ]
 
 const fpsOptions: Option<FpsLimit>[] = [
@@ -26,12 +29,12 @@ const screenFpsOptions: Option<FpsLimit>[] = [
 ]
 
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
-  { value: 1_500_000, label: '1.5 Mbps' },
-  { value: 2_500_000, label: '2.5 Mbps' },
-  { value: 4_000_000, label: '4 Mbps (Default)' },
+  { value: 3_500_000, label: '3.5 Mbps' },
   { value: 6_000_000, label: '6 Mbps' },
-  { value: 8_000_000, label: '8 Mbps' },
   { value: 10_000_000, label: '10 Mbps' },
+  { value: 15_000_000, label: '15 Mbps' },
+  { value: 20_000_000, label: '20 Mbps (Default)' },
+  { value: 30_000_000, label: '30 Mbps' },
 ]
 
 const cameraResolutionOptions: Option<CameraResolution>[] = [
@@ -60,7 +63,7 @@ const audioQualityOptions: Option<AudioQuality>[] = [
 ]
 
 const codecOptions: Option<VideoCodecPreference>[] = [
-  { value: 'auto', label: 'Auto (H.264 hardware first)' },
+  { value: 'auto', label: 'Auto' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },

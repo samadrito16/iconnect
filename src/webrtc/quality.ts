@@ -1,7 +1,8 @@
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
+  DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type AudioQuality, type CallSettings,
   type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
+import { SCREEN_AUDIO_BITRATE } from './screenAudio'
 
 export const MAX_VIDEO_BITRATE = 10_000_000
 export const PRESENTING_CAMERA_BITRATE = 1_000_000
@@ -81,54 +82,140 @@ export function nextScreenFallback(
   return { state: { cpuConstrained, fallenBack: false }, trigger: cpuConstrained >= 3 }
 }
 
-export type AdaptiveScreenCap = 1080 | 720 | 540
+export function audioBitrateCaps(availableMbps?: number, quality: AudioQuality = 'voice') {
+  const defaultMic = quality === 'music' ? MUSIC_AUDIO_BITRATE : VOICE_AUDIO_BITRATE
+  if (availableMbps === undefined || availableMbps >= 1.5) {
+    return { mic: defaultMic, screenAudio: SCREEN_AUDIO_BITRATE }
+  }
+  if (availableMbps >= 0.8) {
+    return { mic: Math.min(defaultMic, 32_000), screenAudio: 64_000 }
+  }
+  return { mic: Math.min(defaultMic, 24_000), screenAudio: 32_000 }
+}
+
+export type AdaptiveScreenCap = 1440 | 1080 | 720 | 540 | 360
 export type AdaptiveScreenState = {
   capHeight: AdaptiveScreenCap
-  bitrateRatio: number
+  maxBitrate?: number
+  maxFps?: number
   badSamples: number
   goodSamples: number
 }
 export const initialAdaptiveScreen = (): AdaptiveScreenState => ({
-  capHeight: 1080, bitrateRatio: 1, badSamples: 0, goodSamples: 0,
+  capHeight: 1440, badSamples: 0, goodSamples: 0,
 })
+
+function tierForBudget(budgetBps: number, targetFps: number): { capHeight: AdaptiveScreenCap; maxFps: number } {
+  if (budgetBps < 280_000) return { capHeight: 360, maxFps: Math.min(targetFps, 12) }
+  if (budgetBps < 550_000) return { capHeight: 540, maxFps: Math.min(targetFps, 15) }
+  if (budgetBps < 1_500_000) return { capHeight: 720, maxFps: Math.min(targetFps, 30) }
+  if (budgetBps < 5_000_000) return { capHeight: 1080, maxFps: targetFps }
+  return { capHeight: 1440, maxFps: targetFps }
+}
+
+function stepDownCap(cap: AdaptiveScreenCap): AdaptiveScreenCap {
+  if (cap === 1440) return 1080
+  if (cap === 1080) return 720
+  if (cap === 720) return 540
+  return 360
+}
+
+function stepUpCap(cap: AdaptiveScreenCap): AdaptiveScreenCap {
+  if (cap === 360) return 540
+  if (cap === 540) return 720
+  if (cap === 720) return 1080
+  return 1440
+}
 
 export function nextAdaptiveScreenCap(
   previous: AdaptiveScreenState,
-  sample: { packetLossPercent?: number; fps?: number; captureFps?: number },
+  sample: {
+    configuredBitrate: number
+    targetFps: number
+    availableMbps?: number
+    route?: 'Direct' | 'Relay'
+    rtt?: number
+    packetLossPercent?: number
+    fps?: number
+    captureFps?: number
+    hasScreenAudio?: boolean
+    hasMic?: boolean
+  },
 ): { state: AdaptiveScreenState; changed: boolean } {
-  const highLoss = sample.packetLossPercent !== undefined && sample.packetLossPercent >= 5
-  const lowFps = sample.captureFps !== undefined && sample.captureFps >= 15 &&
-    sample.fps !== undefined && sample.fps < 18
-  if (highLoss || lowFps) {
+  const { configuredBitrate, targetFps, availableMbps, route, rtt, packetLossPercent, fps, captureFps } = sample
+  const currentMax = previous.maxBitrate ?? configuredBitrate
+  const currentFps = previous.maxFps ?? targetFps
+
+  let bweCeiling: number | undefined
+  if (availableMbps !== undefined) {
+    const audio = audioBitrateCaps(availableMbps)
+    const reserve = (sample.hasScreenAudio ? audio.screenAudio : 0) + (sample.hasMic ? audio.mic : 0)
+    const conservative = route === 'Relay' || (rtt !== undefined && rtt > 250)
+    const headroom = conservative ? 0.65 : 0.85
+    bweCeiling = Math.min(configuredBitrate, Math.max(90_000, Math.round(availableMbps * 1_000_000 * headroom - reserve)))
+  } else if (route === 'Relay') {
+    bweCeiling = Math.min(configuredBitrate, 1_500_000)
+  }
+
+  const highLoss = packetLossPercent !== undefined && packetLossPercent >= 5
+  const lowFps = captureFps !== undefined && captureFps >= 15 && fps !== undefined && fps < 15
+  const severeBweDrop = bweCeiling !== undefined && bweCeiling < currentMax * 0.5
+  const bweTight = bweCeiling !== undefined && bweCeiling < currentMax * 0.8
+
+  if (highLoss || lowFps || severeBweDrop || bweTight) {
     const badSamples = previous.badSamples + 1
-    if (badSamples < 2) {
+    if (!severeBweDrop && badSamples < 2) {
       return { state: { ...previous, badSamples, goodSamples: 0 }, changed: false }
     }
-    const nextCap: AdaptiveScreenCap = previous.capHeight === 1080 ? 720 : 540
-    const nextRatio = nextCap < previous.capHeight
-      ? (nextCap === 720 ? 0.75 : 0.5)
-      : Math.max(0.4, Number((previous.bitrateRatio * 0.75).toFixed(2)))
-    const changed = nextCap !== previous.capHeight || nextRatio !== previous.bitrateRatio
+    let nextBitrate = bweCeiling ?? currentMax
+    if (highLoss || lowFps) {
+      nextBitrate = Math.min(nextBitrate, Math.max(90_000, Math.round(currentMax * 0.7)))
+    }
+    const bweTier = bweCeiling !== undefined ? tierForBudget(nextBitrate, targetFps) : undefined
+    const lossCap = (highLoss || lowFps) ? stepDownCap(previous.capHeight) : previous.capHeight
+    const nextCap: AdaptiveScreenCap = bweTier && bweTier.capHeight < lossCap ? bweTier.capHeight : lossCap
+    const nextFps = bweTier ? Math.min(currentFps, bweTier.maxFps) : (nextCap <= 540 ? Math.min(currentFps, 15) : currentFps)
+    const bitrateDelta = Math.abs(nextBitrate - currentMax) / Math.max(1, currentMax)
+    const changed = nextCap !== previous.capHeight || nextFps !== currentFps || bitrateDelta >= 0.2
     return {
-      state: { capHeight: nextCap, bitrateRatio: nextRatio, badSamples: 0, goodSamples: 0 },
+      state: {
+        capHeight: nextCap,
+        maxBitrate: changed ? nextBitrate : previous.maxBitrate,
+        maxFps: nextFps,
+        badSamples: 0,
+        goodSamples: 0,
+      },
       changed,
     }
   }
-  const cleanLoss = sample.packetLossPercent === undefined || sample.packetLossPercent < 2
-  const healthyFps = sample.fps === undefined || sample.fps >= 24 ||
-    (sample.captureFps !== undefined && sample.captureFps < 15)
-  if (cleanLoss && healthyFps && (previous.capHeight < 1080 || previous.bitrateRatio < 1)) {
+
+  const cleanLoss = packetLossPercent === undefined || packetLossPercent < 2
+  const healthyFps = fps === undefined || fps >= Math.min(currentFps, 20) || (captureFps !== undefined && captureFps < 15)
+  const canGrowBitrate = currentMax < configuredBitrate && (bweCeiling === undefined || bweCeiling > currentMax * 1.3)
+  const bweTarget = bweCeiling !== undefined ? tierForBudget(bweCeiling, targetFps) : { capHeight: 1440 as AdaptiveScreenCap, maxFps: targetFps }
+  const canGrowTier = previous.capHeight < bweTarget.capHeight || currentFps < bweTarget.maxFps
+
+  if (cleanLoss && healthyFps && (canGrowBitrate || canGrowTier)) {
     const goodSamples = previous.goodSamples + 1
     if (goodSamples < 10) {
       return { state: { ...previous, badSamples: 0, goodSamples }, changed: false }
     }
-    const nextCap: AdaptiveScreenCap = previous.capHeight === 540 ? 720 : 1080
-    const nextRatio = Math.min(1, Number((previous.bitrateRatio + 0.25).toFixed(2)))
+    const nextCap = previous.capHeight < bweTarget.capHeight ? stepUpCap(previous.capHeight) : previous.capHeight
+    const nextFps = Math.min(bweTarget.maxFps, currentFps < 15 ? 15 : currentFps < 30 ? 30 : targetFps)
+    const grownBitrate = Math.min(configuredBitrate, bweCeiling ?? configuredBitrate, Math.round(currentMax * 1.35))
+    const changed = nextCap !== previous.capHeight || nextFps !== currentFps || grownBitrate > currentMax
     return {
-      state: { capHeight: nextCap, bitrateRatio: nextRatio, badSamples: 0, goodSamples: 0 },
-      changed: true,
+      state: {
+        capHeight: nextCap,
+        maxBitrate: grownBitrate,
+        maxFps: nextFps,
+        badSamples: 0,
+        goodSamples: 0,
+      },
+      changed,
     }
   }
+
   if (previous.badSamples !== 0 || previous.goodSamples !== 0) {
     return { state: { ...previous, badSamples: 0, goodSamples: 0 }, changed: false }
   }
@@ -150,10 +237,12 @@ export function screenScale(
   resolution: ScreenResolution,
   adaptiveCapHeight?: AdaptiveScreenCap,
 ) {
+  if (resolution === 'native') return 1
   const source = track?.getSettings?.()
   if (!source?.width || !source?.height) return 1
   const fixed = screenTargetSize(resolution)
-  const cap = adaptiveCapHeight ?? 1080
+  if (!fixed && (!adaptiveCapHeight || adaptiveCapHeight >= 1440)) return 1
+  const cap = adaptiveCapHeight ?? 1440
   const target = fixed ?? { width: Math.round(cap * 16 / 9), height: cap }
   const portrait = source.height > source.width
   const width = portrait ? target.height : target.width
@@ -166,22 +255,21 @@ export async function tuneSender(
   role: 'camera' | 'screen' | 'mic',
   presenting = false,
   settings: CallSettings = DEFAULT_SETTINGS,
-  adaptive?: { capHeight?: AdaptiveScreenCap; bitrateRatio?: number },
+  adaptive?: { capHeight?: AdaptiveScreenCap; maxBitrate?: number; maxFps?: number; micBitrate?: number },
 ) {
-  const screenFps = screenTargetFps(settings)
+  const screenFps = adaptive?.maxFps !== undefined ? Math.min(screenTargetFps(settings), adaptive.maxFps) : screenTargetFps(settings)
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
   if (role === 'mic') {
-    const maxBitrate = settings.audioQuality === 'music' ? MUSIC_AUDIO_BITRATE : VOICE_AUDIO_BITRATE
+    const maxBitrate = adaptive?.micBitrate ?? (settings.audioQuality === 'music' ? MUSIC_AUDIO_BITRATE : VOICE_AUDIO_BITRATE)
     for (const encoding of parameters.encodings) encoding.maxBitrate = maxBitrate
     try { await sender.setParameters(parameters) } catch { /* Audio bitrate caps are optional. */ }
     return
   }
   const throttledCamera = role === 'camera' && presenting && settings.presentingCameraHeight !== 'full'
   const cap = presentingCameraCap(settings.presentingCameraHeight)
-  const adaptiveRatio = role === 'screen' && settings.screenResolution === 'auto' ? (adaptive?.bitrateRatio ?? 1) : 1
   const maxBitrate = role === 'screen'
-    ? Math.max(750_000, Math.round(settings.screenBitrate * adaptiveRatio))
+    ? (adaptive?.maxBitrate !== undefined ? Math.max(90_000, Math.min(settings.screenBitrate, adaptive.maxBitrate)) : settings.screenBitrate)
     : throttledCamera && cap
       ? Math.min(settings.cameraBitrate, cap)
       : settings.cameraBitrate

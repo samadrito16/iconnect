@@ -4,16 +4,16 @@ import { withStun } from '../../src/webrtc/ice'
 import { decodeSignal } from '../../src/firebase/signals'
 import {
   applyScreenContentHint, applyTrackConstraints, cameraConstraintsFor, captureScreen,
-  micConstraintsFor, screenConstraints, screenTargetDimensions,
+  macbookScreenConstraints, micConstraintsFor, screenConstraints, standardScreenConstraints,
 } from '../../src/media/devices'
 import { newRoom, validRoom } from '../../src/room'
 import {
   DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
 import {
-  CAMERA_CODECS, codecPreferenceFor, initialAdaptiveScreen, initialScreenFallback, MAX_VIDEO_BITRATE,
-  MUSIC_AUDIO_BITRATE, nextAdaptiveScreenCap, nextScreenFallback, orderVideoCodecs, preferVideoCodecs,
-  PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
+  audioBitrateCaps, CAMERA_CODECS, codecPreferenceFor, initialAdaptiveScreen, initialScreenFallback,
+  MAX_VIDEO_BITRATE, MUSIC_AUDIO_BITRATE, nextAdaptiveScreenCap, nextScreenFallback, orderVideoCodecs,
+  preferVideoCodecs, PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
   screenScale, screenTargetFps, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
@@ -80,32 +80,27 @@ it('reads each video codec and the local outbound encoder', () => {
 })
 
 describe('screen capture constraints', () => {
-  it('bounds auto capture to aspect-preserving 1080p and honors 720p and 1080p presets', () => {
-    expect(screenTargetDimensions({ width: 1512, height: 982 }, 'auto')).toEqual({ width: 1662, height: 1080 })
-    expect(screenTargetDimensions({ width: 1440, height: 900 }, 'auto')).toEqual({ width: 1728, height: 1080 })
-    expect(screenTargetDimensions({ width: 2560, height: 1440 }, 'auto')).toEqual({ width: 1920, height: 1080 })
-    expect(screenTargetDimensions({ width: 3440, height: 1440 }, 'auto')).toEqual({ width: 1920, height: 804 })
-    expect(screenTargetDimensions({ width: 1440, height: 2560 }, 'auto')).toEqual({ width: 1080, height: 1920 })
-    expect(screenTargetDimensions({}, 'auto')).toEqual({ width: 1920, height: 1080 })
-    expect(screenTargetDimensions({ width: 2560, height: 1600 }, '720p')).toEqual({ width: 1280, height: 720 })
-    expect(screenConstraints({ width: 1440, height: 900 })).toEqual({
-      width: { ideal: 1728, max: 1728 },
-      height: { ideal: 1080, max: 1080 },
-      frameRate: { ideal: 60, max: 60 },
-    })
-    expect(screenConstraints({ width: 2560, height: 1600 }, { ...DEFAULT_SETTINGS, screenResolution: '720p', screenFps: 30 })).toEqual({
-      width: { ideal: 1280, max: 1280 },
-      height: { ideal: 720, max: 720 },
-      frameRate: { ideal: 30, max: 30 },
-    })
+  it('uses MacBook 2560x1600 on macOS non-16:9 displays and 2K 2560x1440 otherwise', () => {
+    expect(screenConstraints({ platform: 'MacIntel', width: 1512, height: 982 })).toEqual(macbookScreenConstraints)
+    expect(screenConstraints({ userAgentPlatform: 'macOS', width: 1470, height: 956 })).toEqual(macbookScreenConstraints)
+    expect(screenConstraints({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', width: 1440, height: 900 })).toEqual(macbookScreenConstraints)
+    expect(screenConstraints({ platform: 'MacIntel', width: 2560, height: 1440 })).toEqual(standardScreenConstraints)
+    expect(screenConstraints({ platform: 'MacIntel', width: 1440, height: 2560 })).toEqual(standardScreenConstraints)
+    expect(screenConstraints({ platform: 'Win32', width: 1920, height: 1200 })).toEqual(standardScreenConstraints)
+    expect(screenConstraints({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', width: 430, height: 932 })).toEqual(standardScreenConstraints)
+    expect(screenConstraints({})).toEqual(standardScreenConstraints)
+    expect(standardScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 } })
+    expect(macbookScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 } })
   })
 })
 
 describe('sender quality tuning', () => {
-  it('uses balanced degradation, clears text hint, and keeps the selected frame-rate ceiling', async () => {
+  it('uses balanced degradation, toggles text hint safely, and keeps the selected frame-rate ceiling', async () => {
     const settings = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
-    const track = { contentHint: 'text' } as MediaStreamTrack
+    const track = { contentHint: '' } as MediaStreamTrack
     applyScreenContentHint(track)
+    expect(track.contentHint).toBe('text')
+    applyScreenContentHint(track, '')
     expect(track.contentHint).toBe('')
     expect(screenTargetFps(settings)).toBe(60)
     expect(screenTargetFps({ ...settings, screenFps: 30 })).toBe(30)
@@ -116,15 +111,15 @@ describe('sender quality tuning', () => {
     } as unknown as RTCRtpSender
     await tuneSender(sender, 'screen', false, settings)
     expect(applied[0].encodings[0].maxFramerate).toBe(60)
-    expect(applied[0].encodings[0].maxBitrate).toBe(4_000_000)
+    expect(applied[0].encodings[0].maxBitrate).toBe(20_000_000)
     expect(applied[0].degradationPreference).toBe('balanced')
   })
 
-  it('scales oversized captures for auto, 1080p, and 720p without upscaling', async () => {
+  it('scales fixed and adaptive screen targets without upscaling native or unconstrained auto', async () => {
     const track = { getSettings: () => ({ width: 2560, height: 1664 }) } as MediaStreamTrack
     expect(screenScale(track, '1080p')).toBeCloseTo(1664 / 1080)
-    expect(screenScale(track, '720p')).toBeCloseTo(1664 / 720)
-    expect(screenScale(track, 'auto')).toBeCloseTo(1664 / 1080)
+    expect(screenScale(track, 'native')).toBe(1)
+    expect(screenScale(track, 'auto')).toBe(1)
     expect(screenScale(track, 'auto', 720)).toBeCloseTo(1664 / 720)
     expect(screenScale({ getSettings: () => ({ width: 1080, height: 1920 }) } as MediaStreamTrack, '1080p')).toBe(1)
     let params: RTCRtpSendParameters = { encodings: [{}], transactionId: '1', codecs: [], headerExtensions: [], rtcp: {} }
@@ -132,12 +127,15 @@ describe('sender quality tuning', () => {
       track, getParameters: () => structuredClone(params),
       setParameters: async (value: RTCRtpSendParameters) => { params = structuredClone(value) },
     } as unknown as RTCRtpSender
-    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: '720p' })
-    expect(params.encodings[0].scaleResolutionDownBy).toBeCloseTo(1664 / 720)
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: '1080p' })
+    expect(params.encodings[0].scaleResolutionDownBy).toBeCloseTo(1664 / 1080)
     expect(params.degradationPreference).toBe('balanced')
-    await tuneSender(sender, 'screen', false, DEFAULT_SETTINGS, { capHeight: 720, bitrateRatio: 0.75 })
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: 'native' })
+    expect(params.encodings[0].scaleResolutionDownBy).toBe(1)
+    await tuneSender(sender, 'screen', false, DEFAULT_SETTINGS, { capHeight: 720, maxBitrate: 1_500_000, maxFps: 30 })
     expect(params.encodings[0].scaleResolutionDownBy).toBeCloseTo(1664 / 720)
-    expect(params.encodings[0].maxBitrate).toBe(3_000_000)
+    expect(params.encodings[0].maxBitrate).toBe(1_500_000)
+    expect(params.encodings[0].maxFramerate).toBe(30)
   })
 
   it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
@@ -152,7 +150,7 @@ describe('sender quality tuning', () => {
     await tuneSender(sender, 'screen')
     expect(applied.map(({ encodings, degradationPreference }) => ({ encodings, degradationPreference }))).toEqual([
       { encodings: [{ maxBitrate: 10_000_000 }], degradationPreference: 'balanced' },
-      { encodings: [{ maxBitrate: 4_000_000, maxFramerate: 60 }], degradationPreference: 'balanced' },
+      { encodings: [{ maxBitrate: 20_000_000, maxFramerate: 60 }], degradationPreference: 'balanced' },
     ])
   })
 
@@ -170,7 +168,7 @@ describe('sender quality tuning', () => {
 
     await tuneSender(sender, 'screen')
     expect(calls).toBe(2)
-    expect(finalParams?.encodings[0].maxBitrate).toBe(4_000_000)
+    expect(finalParams?.encodings[0].maxBitrate).toBe(20_000_000)
     expect(finalParams?.encodings[0].maxFramerate).toBe(60)
   })
 
@@ -210,9 +208,7 @@ describe('sender quality tuning', () => {
       setParameters: async (params: RTCRtpSendParameters) => { screenParams = structuredClone(params) },
     } as unknown as RTCRtpSender
     await tuneSender(screenSender, 'screen', true)
-    expect(screenParams.encodings[0].maxBitrate).toBe(4_000_000)
-    expect(screenParams.encodings[0].maxFramerate).toBe(60)
-    expect(screenParams.encodings[0].scaleResolutionDownBy).toBeCloseTo(1600 / 1080)
+    expect(screenParams.encodings[0]).toEqual({ maxBitrate: 20_000_000, maxFramerate: 60 })
     expect(screenParams.degradationPreference).toBe('balanced')
     await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenFps: 30 })
     expect(screenParams.encodings[0].maxFramerate).toBe(30)
@@ -238,8 +234,8 @@ describe('sender quality tuning', () => {
   })
 })
 
-it('requests optional screen audio and clears video contentHint', async () => {
-  const video = { contentHint: 'text' }
+it('requests optional screen audio and defaults video contentHint to text for low-delay pacing', async () => {
+  const video = { contentHint: '' }
   const audio = { contentHint: '' }
   const stream = { getVideoTracks: () => [video], getAudioTracks: () => [audio] }
   const getDisplayMedia = vi.fn(async () => stream)
@@ -250,7 +246,7 @@ it('requests optional screen audio and clears video contentHint', async () => {
       systemAudio: 'include',
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
     }))
-    expect(video.contentHint).toBe('')
+    expect(video.contentHint).toBe('text')
     expect(audio.contentHint).toBe('music')
   } finally {
     vi.unstubAllGlobals()
@@ -258,12 +254,12 @@ it('requests optional screen audio and clears video contentHint', async () => {
 })
 
 describe('call settings and live constraints', () => {
-  it('sanitizes, loads, migrates v1, and saves settings safely', () => {
+  it('sanitizes, loads, and saves settings safely', () => {
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS)
     expect(sanitizeSettings({
       screenResolution: '4k',
       screenFps: 60,
-      screenBitrate: 20_000_000,
+      screenBitrate: 15_000_000,
       cameraResolution: 'invalid',
       presentingCameraHeight: 'full',
       audioQuality: 'music',
@@ -271,9 +267,9 @@ describe('call settings and live constraints', () => {
       showStats: true,
     })).toEqual({
       ...DEFAULT_SETTINGS,
-      screenResolution: 'auto',
+      screenResolution: '4k',
       screenFps: 60,
-      screenBitrate: 4_000_000,
+      screenBitrate: 15_000_000,
       presentingCameraHeight: 'full',
       audioQuality: 'music',
       echoCancellation: false,
@@ -286,17 +282,6 @@ describe('call settings and live constraints', () => {
       setItem: (key: string, value: string) => { store.set(key, value) },
     }
     expect(loadSettings(storage)).toEqual(DEFAULT_SETTINGS)
-    store.set('iconnect.settings.v1', JSON.stringify({
-      screenResolution: '1080p',
-      screenBitrate: 20_000_000,
-      audioQuality: 'music',
-      showStats: true,
-    }))
-    expect(loadSettings(storage)).toEqual({
-      ...DEFAULT_SETTINGS,
-      audioQuality: 'music',
-      showStats: true,
-    })
     const custom = { ...DEFAULT_SETTINGS, cameraResolution: '720p' as const, screenBitrate: 6_000_000 as const }
     saveSettings(custom, storage)
     expect(store.get(SETTINGS_STORAGE_KEY)).toBeTruthy()
@@ -315,7 +300,7 @@ describe('call settings and live constraints', () => {
       ...DEFAULT_SETTINGS,
       cameraResolution: '720p' as const,
       cameraFps: 30 as const,
-      screenResolution: '1080p' as const,
+      screenResolution: '4k' as const,
       screenFps: 60 as const,
       echoCancellation: false,
       noiseSuppression: true,
@@ -328,10 +313,10 @@ describe('call settings and live constraints', () => {
       echoCancellation: false, noiseSuppression: true, autoGainControl: false,
     })
     expect(screenConstraints({ platform: 'MacIntel', width: 1512, height: 982 }, settings)).toEqual({
-      width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { ideal: 60, max: 60 },
+      frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
     })
-    expect(screenConstraints({}, { ...settings, screenResolution: '720p' })).toEqual({
-      width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 60, max: 60 },
+    expect(screenConstraints({}, { ...settings, screenResolution: 'native' })).toEqual({
+      frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
     })
 
     const applied: MediaTrackConstraints[] = []
@@ -440,29 +425,43 @@ describe('codec preferences, adaptive screen cap, and CPU/FPS fallback', () => {
     expect(preferVideoCodecs(throwing, SCREEN_CODECS, capabilities)).toBe(false)
   })
 
-  it('steps adaptive auto screen resolution and bitrate down on packet loss or low FPS and recovers slowly', () => {
+  it('caps screen resolution, bitrate, and FPS to available bandwidth on slow relays and scales audio down', () => {
+    expect(audioBitrateCaps(0.19, 'music')).toEqual({ mic: 24_000, screenAudio: 32_000 })
+    expect(audioBitrateCaps(1.0, 'music')).toEqual({ mic: 32_000, screenAudio: 64_000 })
+    expect(audioBitrateCaps(3.0, 'music')).toEqual({ mic: 128_000, screenAudio: 128_000 })
+
+    // Severe BWE drop (0.19 Mbps Relay) reacts immediately without a 750 kbps floor.
     let adaptive = initialAdaptiveScreen()
-    let step = nextAdaptiveScreenCap(adaptive, { packetLossPercent: 16, fps: 4, captureFps: 60 })
-    expect(step.changed).toBe(false)
-    step = nextAdaptiveScreenCap(step.state, { packetLossPercent: 16, fps: 4, captureFps: 60 })
+    let step = nextAdaptiveScreenCap(adaptive, {
+      configuredBitrate: 10_000_000, targetFps: 60,
+      availableMbps: 0.19, route: 'Relay', rtt: 723,
+      hasScreenAudio: true, hasMic: true,
+    })
     expect(step.changed).toBe(true)
-    expect(step.state).toEqual({ capHeight: 720, bitrateRatio: 0.75, badSamples: 0, goodSamples: 0 })
+    expect(step.state.capHeight).toBe(360)
+    expect(step.state.maxFps).toBe(12)
+    expect(step.state.maxBitrate).toBe(90_000)
 
-    step = nextAdaptiveScreenCap(step.state, { packetLossPercent: 1, fps: 10, captureFps: 30 })
-    expect(step.changed).toBe(false)
-    step = nextAdaptiveScreenCap(step.state, { packetLossPercent: 1, fps: 10, captureFps: 30 })
-    expect(step.changed).toBe(true)
-    expect(step.state).toEqual({ capHeight: 540, bitrateRatio: 0.5, badSamples: 0, goodSamples: 0 })
-
+    // Gradual recovery after 10 clean high-bandwidth samples.
     adaptive = step.state
     for (let i = 0; i < 9; i++) {
-      step = nextAdaptiveScreenCap(adaptive, { packetLossPercent: 0, fps: 60, captureFps: 60 })
+      step = nextAdaptiveScreenCap(adaptive, {
+        configuredBitrate: 4_000_000, targetFps: 60,
+        availableMbps: 8.0, route: 'Direct', rtt: 20,
+        packetLossPercent: 0, fps: 60, captureFps: 60,
+      })
       adaptive = step.state
       expect(step.changed).toBe(false)
     }
-    step = nextAdaptiveScreenCap(adaptive, { packetLossPercent: 0, fps: 60, captureFps: 60 })
+    step = nextAdaptiveScreenCap(adaptive, {
+      configuredBitrate: 4_000_000, targetFps: 60,
+      availableMbps: 8.0, route: 'Direct', rtt: 20,
+      packetLossPercent: 0, fps: 60, captureFps: 60,
+    })
     expect(step.changed).toBe(true)
-    expect(step.state).toEqual({ capHeight: 720, bitrateRatio: 0.75, badSamples: 0, goodSamples: 0 })
+    expect(step.state.capHeight).toBe(540)
+    expect(step.state.maxFps).toBe(15)
+    expect(step.state.maxBitrate).toBeGreaterThan(90_000)
   })
 
   it('triggers screen fallback to H.264 after 3 consecutive CPU or low-FPS samples when not on H.264', () => {
@@ -508,13 +507,22 @@ describe('codec preferences, adaptive screen cap, and CPU/FPS fallback', () => {
 })
 
 describe('TURN and STUN configuration', () => {
-  it('uses Turnix STUN without duplicating it in the provider response', () => {
+  it('includes fallback STUN servers alongside Turnix STUN without duplicating URLs', () => {
     const servers: RTCIceServer[] = [
       { urls: 'stun:stun.turnix.io:3478' },
       { urls: ['turn:region.turnix.io:3478'], username: 'test', credential: 'test' },
     ]
-    expect(stun).toEqual([{ urls: 'stun:stun.turnix.io:3478' }])
-    expect(withStun(servers)).toEqual(servers)
+    expect(stun.map(server => server.urls)).toEqual([
+      'stun:stun.turnix.io:3478',
+      'stun:stun.cloudflare.com:3478',
+      'stun:stun.l.google.com:19302',
+    ])
+    expect(withStun(stun)).toEqual(stun)
     expect(withStun(servers.slice(1))).toEqual([...stun, servers[1]])
+    expect(withStun(servers)).toEqual([
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' },
+      ...servers,
+    ])
   })
 })

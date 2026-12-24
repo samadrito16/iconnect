@@ -18,8 +18,12 @@ function routingInfo(value: unknown): TurnRouting | undefined {
 }
 
 export function withStun(servers: RTCIceServer[]) {
-  const urls = servers.flatMap(server => typeof server.urls === 'string' ? [server.urls] : server.urls)
-  return urls.includes('stun:stun.turnix.io:3478') ? servers : [...stun, ...servers]
+  const urls = new Set(servers.flatMap(server => typeof server.urls === 'string' ? [server.urls] : server.urls))
+  const missing = stun.filter(server => {
+    const list = typeof server.urls === 'string' ? [server.urls] : server.urls
+    return !list.some(url => urls.has(url))
+  })
+  return missing.length ? [...missing, ...servers] : servers
 }
 
 export class RelayCredentials {

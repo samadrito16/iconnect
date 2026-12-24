@@ -4,9 +4,11 @@ import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../fi
 import type { RoomConnection } from '../firebase/room'
 import { withStun, type RelayCredentials } from './ice'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
+import { applyScreenContentHint } from '../media/devices'
 import {
-  CAMERA_CODECS, codecPreferenceFor, initialAdaptiveScreen, initialScreenFallback, nextAdaptiveScreenCap,
-  nextScreenFallback, preferVideoCodecs, presentingCameraScale, screenScale, tuneSender,
+  audioBitrateCaps, CAMERA_CODECS, codecPreferenceFor, initialAdaptiveScreen, initialScreenFallback,
+  nextAdaptiveScreenCap, nextScreenFallback, preferVideoCodecs, presentingCameraScale, screenScale,
+  screenTargetFps, tuneSender,
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
@@ -40,6 +42,7 @@ export class Peer {
   private adaptiveScreen = initialAdaptiveScreen()
   private strictCodecActive = false
   private lastScreenBytes?: number
+  private lastAudioTier?: string
   private presenting = false
   private pendingCodecRenegotiation = false
   private counters = new Map<string, Counter>()
@@ -154,6 +157,7 @@ export class Peer {
           if (role === 'screen') {
             this.screenFallback = initialScreenFallback()
             this.adaptiveScreen = initialAdaptiveScreen()
+            this.lastAudioTier = undefined
           }
         }
         if (desired) {
@@ -168,7 +172,8 @@ export class Peer {
           if (role === 'screen') {
             await tuneSender(transceiver.sender, 'screen', this.presenting, this.settings, this.adaptiveScreen)
           } else if (role === 'screenAudio') {
-            await configureScreenAudio(transceiver.sender)
+            const caps = audioBitrateCaps(this.stats.availableMbps, this.settings.audioQuality)
+            await configureScreenAudio(transceiver.sender, caps.screenAudio)
           }
         }
       }
@@ -480,18 +485,20 @@ export class Peer {
   }
 
   private configureVideoSenders() {
+    const caps = audioBitrateCaps(this.stats.availableMbps, this.settings.audioQuality)
     return Promise.all((['camera', 'screen', 'mic'] as const).map(role => {
       const sender = this.senders.get(role)?.sender
       if (!sender) return undefined
-      return role === 'screen'
-        ? tuneSender(sender, role, this.presenting, this.settings, this.adaptiveScreen)
-        : tuneSender(sender, role, this.presenting, this.settings)
+      if (role === 'screen') return tuneSender(sender, role, this.presenting, this.settings, this.adaptiveScreen)
+      if (role === 'mic') return tuneSender(sender, role, false, this.settings, { micBitrate: caps.mic })
+      return tuneSender(sender, role, this.presenting, this.settings)
     }))
   }
 
   private async configureSenders() {
     const screenAudio = this.senders.get('screenAudio')?.sender
-    await Promise.all([this.configureVideoSenders(), screenAudio && configureScreenAudio(screenAudio)])
+    const caps = audioBitrateCaps(this.stats.availableMbps, this.settings.audioQuality)
+    await Promise.all([this.configureVideoSenders(), screenAudio && configureScreenAudio(screenAudio, caps.screenAudio)])
   }
 
   private async renegotiateCodecs() {
@@ -558,12 +565,39 @@ export class Peer {
     const screen = this.senders.get('screen')
     if (!screen?.sender.track?.enabled || screen.mid === null) return
     const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
+    const audioCaps = audioBitrateCaps(next.availableMbps, this.settings.audioQuality)
+    const audioTier = `${audioCaps.mic}:${audioCaps.screenAudio}`
+    if (audioTier !== this.lastAudioTier) {
+      this.lastAudioTier = audioTier
+      const micSender = this.senders.get('mic')?.sender
+      const screenAudioSender = this.senders.get('screenAudio')?.sender
+      if (micSender?.track?.enabled) await tuneSender(micSender, 'mic', false, this.settings, { micBitrate: audioCaps.mic })
+      if (screenAudioSender?.track?.enabled) await configureScreenAudio(screenAudioSender, audioCaps.screenAudio)
+      if (this.closed) return
+    }
+
+    const constrained = next.route === 'Relay' ||
+      (next.availableMbps !== undefined && next.availableMbps < 2) ||
+      (next.rtt !== undefined && next.rtt > 200) ||
+      (report?.packetLossPercent !== undefined && report.packetLossPercent >= 5)
+    const desiredHint: '' | 'text' = constrained ? 'text' : ''
+    if (screen.sender.track.contentHint !== desiredHint) {
+      applyScreenContentHint(screen.sender.track, desiredHint)
+    }
+
     let adaptiveChanged = false
-    if (this.settings.screenResolution === 'auto' && report) {
+    if (report) {
       const adapted = nextAdaptiveScreenCap(this.adaptiveScreen, {
+        configuredBitrate: this.settings.screenBitrate,
+        targetFps: screenTargetFps(this.settings),
+        availableMbps: next.availableMbps,
+        route: next.route,
+        rtt: next.rtt,
         packetLossPercent: report.packetLossPercent,
         fps: report.fps,
         captureFps: report.capture?.fps,
+        hasScreenAudio: Boolean(this.senders.get('screenAudio')?.sender.track?.enabled),
+        hasMic: Boolean(this.senders.get('mic')?.sender.track?.enabled),
       })
       this.adaptiveScreen = adapted.state
       adaptiveChanged = adapted.changed

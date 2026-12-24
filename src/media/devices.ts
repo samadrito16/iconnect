@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, screenTargetSize, type CallSettings, type CameraResolution, type FpsLimit, type ScreenResolution } from '../settings'
+import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit } from '../settings'
 
 const cameraSizes: Record<CameraResolution, { width: number; height: number }> = {
   '480p': { width: 854, height: 480 },
@@ -33,9 +33,20 @@ export function captureInput(kind: 'video' | 'audio', deviceId?: string, setting
   })
 }
 
-export function applyScreenContentHint(track: MediaStreamTrack) {
+export const standardScreenConstraints: MediaTrackConstraints = {
+  width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 },
+}
+export const macbookScreenConstraints: MediaTrackConstraints = {
+  width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 },
+}
+
+export function applyScreenContentHint(track: MediaStreamTrack, hint: '' | 'text' = 'text') {
   if (!('contentHint' in track)) return
-  try { track.contentHint = '' } catch { /* Optional hint. */ }
+  try { track.contentHint = hint }
+  catch { /* Try the older detail hint below when text is requested. */ }
+  if (hint === 'text' && track.contentHint !== 'text') {
+    try { track.contentHint = 'detail' } catch { /* Optional hint. */ }
+  }
 }
 
 export type ScreenEnvironment = {
@@ -46,35 +57,34 @@ export type ScreenEnvironment = {
   height?: number
 }
 
-function even(value: number) {
-  return Math.max(2, Math.round(value / 2) * 2)
+function isMacOS(env: ScreenEnvironment) {
+  if (env.userAgentPlatform) return /mac/i.test(env.userAgentPlatform)
+  if (env.platform) return /^mac/i.test(env.platform)
+  return Boolean(env.userAgent && /macintosh|mac os x/i.test(env.userAgent) && !/iphone|ipad|ipod/i.test(env.userAgent))
 }
 
-export function screenTargetDimensions(
-  env?: ScreenEnvironment,
-  resolution: ScreenResolution = DEFAULT_SETTINGS.screenResolution,
-) {
-  const fixed = screenTargetSize(resolution)
-  if (fixed) return fixed
-  const width = env?.width ?? (typeof window !== 'undefined' ? window.screen?.width : undefined)
-  const height = env?.height ?? (typeof window !== 'undefined' ? window.screen?.height : undefined)
-  if (!width || !height || width <= 0 || height <= 0) return { width: 1920, height: 1080 }
-  if (height > width) {
-    const aspect = height / width
-    return { width: 1080, height: Math.min(1920, even(1080 * aspect)) }
-  }
-  const aspect = width / height
-  if (aspect > 16 / 9) {
-    return { width: 1920, height: even(1920 / aspect) }
-  }
-  return { width: even(1080 * aspect), height: 1080 }
-}
-
-/** Bound screen capture to at most 1080p (or 720p) so mobile links are not flooded with 2K/4K frames. */
+/** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
   const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
-  const { width, height } = screenTargetDimensions(env, settings.screenResolution)
-  return { width: { ideal: width, max: width }, height: { ideal: height, max: height }, frameRate }
+  if (settings.screenResolution !== 'auto') {
+    // Capture the source at its available size. Fixed output sizes are applied
+    // to the RTP sender so an early capture resize cannot discard detail.
+    return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
+  }
+  const current: ScreenEnvironment = env ?? {
+    platform: typeof navigator !== 'undefined' ? navigator.platform : undefined,
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+    userAgentPlatform: typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+      : undefined,
+    width: typeof window !== 'undefined' ? window.screen?.width : undefined,
+    height: typeof window !== 'undefined' ? window.screen?.height : undefined,
+  }
+  const { width, height } = current
+  const aspect = width && height ? Math.max(width, height) / Math.min(width, height) : undefined
+  const macbook = isMacOS(current) && aspect !== undefined && aspect <= 1.65
+  const base = macbook ? macbookScreenConstraints : standardScreenConstraints
+  return settings.screenFps === 'auto' ? base : { ...base, frameRate }
 }
 
 export async function captureScreen(settings: CallSettings = DEFAULT_SETTINGS) {

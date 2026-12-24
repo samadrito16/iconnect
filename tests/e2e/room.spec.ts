@@ -205,7 +205,7 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   await expect(late.getByRole('region', { name: 'Shared screen' })).toHaveCount(0)
 })
 
-test('a high-resolution capture caps cleanly to 1080p while leaving controls fully visible', async ({ browser, baseURL }) => {
+test('a 1440p share uses the desktop viewport while leaving the controls fully visible', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!, false, { width: 2560, height: 1440 })
   await connect(presenter, 'Create room')
   const viewer = await guest(browser, 'Bryn', presenter.url())
@@ -213,8 +213,8 @@ test('a high-resolution capture caps cleanly to 1080p while leaving controls ful
   await connect(viewer)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
   const video = viewer.locator('video[aria-label="Shared screen video"]')
-  await expect(video).toHaveJSProperty('videoWidth', 1920, { timeout: 12_000 })
-  await expect(video).toHaveJSProperty('videoHeight', 1080)
+  await expect(video).toHaveJSProperty('videoWidth', 2560, { timeout: 12_000 })
+  await expect(video).toHaveJSProperty('videoHeight', 1440)
   const displayed = await video.evaluate(element => {
     const { width, height } = element.getBoundingClientRect()
     const video = element as HTMLVideoElement
@@ -345,7 +345,7 @@ test('text sharing keeps its selected frame-rate target under sustained bandwidt
       screenPressure?: { bandwidth: number; peers: Set<RTCPeerConnection> }
     }
     const sender = [...screenPressure?.peers ?? []].filter(peer => peer.connectionState !== 'closed')
-      .flatMap(peer => peer.getSenders()).find(item => item.track?.kind === 'video' && item.track.contentHint === '')
+      .flatMap(peer => peer.getSenders()).find(item => item.track?.kind === 'video')
     const params = sender?.getParameters()
     return { fps: params?.encodings[0]?.maxFramerate, preference: params?.degradationPreference }
   })
@@ -426,7 +426,8 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
     return Object.fromEntries(senders.filter(sender => sender.track?.kind === 'video').map(sender => {
       const { degradationPreference, encodings } = sender.getParameters()
       const { width, height } = sender.track!.getSettings()
-      return [sender.track!.contentHint, {
+      const key = sender.track!.contentHint === 'motion' ? 'camera' : 'screen'
+      return [key, {
         degradationPreference,
         maxFramerate: encodings[0].maxFramerate ?? null,
         scale: encodings[0].scaleResolutionDownBy ?? 1,
@@ -435,10 +436,10 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
     }))
   })
   expect(configurations).toMatchObject({
-    motion: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
-    '': { degradationPreference: 'balanced', scale: 1 },
+    camera: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
+    screen: { degradationPreference: 'balanced', scale: 1 },
   })
-  expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
+  expect(configurations.camera.scale).toBeCloseTo(Math.max(1, (configurations.camera.shortSide ?? 0) / 480))
 })
 
 test('screen audio negotiates 128 kbps Opus and preserves distinct playback channels', async ({ browser, baseURL }) => {
