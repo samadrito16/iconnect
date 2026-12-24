@@ -1,5 +1,5 @@
 import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
-import { applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
+import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
@@ -30,7 +30,6 @@ export class CallSession {
   private retries = 0
   private pendingScreen?: MediaStream
   private pendingInputs = new Set<'audio' | 'video'>()
-  private userMutedMic = false
   private online = () => {
     if (this.view.stage === 'Reconnecting' && !this.room) {
       clearTimeout(this.reconnectTimer)
@@ -43,8 +42,6 @@ export class CallSession {
     readonly roomId: string, private name: string, private local: MediaStream,
     private change: (view: CallView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
-    const liveAudio = local.getAudioTracks().filter(track => track.readyState === 'live')
-    this.userMutedMic = liveAudio.length > 0 && !liveAudio.some(track => track.enabled)
     local.getTracks().forEach(track => { track.onended = () => this.syncMedia() })
     window.addEventListener('online', this.online)
   }
@@ -62,12 +59,16 @@ export class CallSession {
     }
     if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps) {
       const screen = this.view.screen
-      const needsTrackChange = previous.screenFps !== settings.screenFps || settings.screenResolution === 'native'
       void applyTrackConstraints(screen, settings, 'screen').then(applied => {
-        if (!applied && needsTrackChange && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
+        if (!applied && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
           this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
         }
       })
+    }
+    if (previous.screenPriority !== settings.screenPriority) {
+      for (const track of this.view.screen?.getVideoTracks() ?? []) {
+        applyScreenContentHint(track, settings)
+      }
     }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
   }
@@ -163,7 +164,6 @@ export class CallSession {
           this.local.addTrack(track)
           track.onended = () => this.syncMedia()
         }
-        if (kind === 'audio') this.userMutedMic = false
         this.update({ notice: undefined })
       } catch (error) {
         this.update({ notice: deviceError(error) })
@@ -175,7 +175,6 @@ export class CallSession {
     }
     const enabled = !tracks.some(track => track.enabled)
     tracks.forEach(track => { track.enabled = enabled })
-    if (kind === 'audio') this.userMutedMic = !enabled
     this.syncMedia()
   }
 
@@ -204,38 +203,11 @@ export class CallSession {
         this.update({ notice: 'Shared audio ended. Stop sharing and select a source with audio to share it again.' })
         this.refreshOutgoing()
       }
-      const notices: string[] = []
-      if (!audio) {
-        notices.push('No shared audio was provided. To share sound, stop sharing and select a source with the browser’s audio option enabled.')
-      }
-      if (!this.userMutedMic) {
-        const liveMic = this.local.getAudioTracks().filter(item => item.readyState === 'live')
-        if (!liveMic.length && !this.pendingInputs.has('audio')) {
-          this.pendingInputs.add('audio')
-          try {
-            const mic = await captureInput('audio', undefined, this.settings)
-            if (this.closed || this.room !== room || track.readyState !== 'live') {
-              stopTracks(mic)
-            } else {
-              for (const micTrack of mic.getTracks()) {
-                this.local.addTrack(micTrack)
-                micTrack.onended = () => this.syncMedia()
-              }
-            }
-          } catch {
-            notices.push('Microphone could not be enabled automatically.')
-          } finally {
-            this.pendingInputs.delete('audio')
-          }
-        } else {
-          liveMic.forEach(item => { item.enabled = true })
-        }
-      }
       this.update({
         screen, presenter,
-        notice: notices.length ? notices.join(' ') : undefined,
+        notice: audio ? undefined : 'No shared audio was provided. To share sound, stop sharing and select a source with the browser’s audio option enabled.',
       })
-      this.syncMedia()
+      this.refreshOutgoing()
     } catch (error) {
       stopTracks(this.pendingScreen)
       if (!this.closed && this.room === room) {
@@ -303,7 +275,7 @@ export class CallSession {
         status: 'Reconnecting', tracks: {}, stats: { video: [] },
       } } })
       this.createPeer(uid, room)
-    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)), attempts > 0)
+    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)))
     this.peers.set(uid, peer)
     peer.setPresenting(this.isPresenting())
     peer.setTracks(this.outgoing())

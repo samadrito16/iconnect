@@ -21,7 +21,6 @@ function stubs() {
     issueCredentials: vi.fn(async () => ({
       iceServers: [{ urls: ['turn:test'], username: 'temp', credential: 'temp' }],
       expiresAt: Date.now() + 60_000,
-      routing: { status: 'no-location' as const },
     })),
   }
 }
@@ -53,13 +52,4 @@ it('issues expiring credentials with no caching and handles provider failure', a
   expect(deps.issueCredentials).toHaveBeenCalledWith('test', { source: 'unknown', room: 'a'.repeat(32), uid: 'member' })
   deps.issueCredentials.mockRejectedValueOnce(new Error('provider error'))
   expect((await handle(request(), env, deps)).status).toBe(502)
-})
-
-it('passes Cloudflare location to the credential service when available', async () => {
-  const deps = stubs()
-  const incoming = Object.assign(request(), { cf: { latitude: '19', longitude: '73' } })
-  expect((await handle(incoming, env, deps)).status).toBe(200)
-  expect(deps.issueCredentials).toHaveBeenCalledWith('test', {
-    source: 'unknown', room: 'a'.repeat(32), uid: 'member', location: { latitude: 19, longitude: 73 },
-  })
 })

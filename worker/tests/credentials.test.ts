@@ -34,22 +34,3 @@ it('rejects missing relays, expired responses and provider limits', async () => 
   await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
   await expect(issueCredentials('test', context)).rejects.toMatchObject({ status: 429 })
 })
-
-it('requests the nearest eligible region and retries the default if rejected', async () => {
-  const fetch = vi.fn()
-    .mockResolvedValueOnce(Response.json([
-      { slug: 'singapore', lat: 1.3, lon: 103.8, is_online: true, is_operational: true },
-    ]))
-    .mockResolvedValueOnce(new Response(null, { status: 422 }))
-    .mockResolvedValueOnce(Response.json({
-      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      iceServers: [{ urls: 'turn:region.turnix.io:3478', username: 'temp', credential: 'password' }],
-    }))
-  vi.stubGlobal('fetch', fetch)
-  const result = await issueCredentials('private-token', { ...context, location: { latitude: 19, longitude: 73 } })
-  expect(result.iceServers).toHaveLength(1)
-  expect(result.routing).toEqual({ status: 'provider-fallback', region: 'singapore' })
-  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ preferred_region: 'singapore' })
-  expect(JSON.parse(fetch.mock.calls[2][1].body)).not.toHaveProperty('preferred_region')
-  expect(fetch.mock.calls[1][1].headers).not.toHaveProperty('latitude')
-})

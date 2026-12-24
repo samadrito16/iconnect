@@ -7,9 +7,6 @@ const { roomFromLink } = require('./links.cjs')
 const origin = 'iconnect-app://local'
 const home = `${origin}/`
 const renderer = join(__dirname, 'renderer')
-// Keep WebRTC capture/encoding running while iConnect is behind the shared window.
-app.commandLine.appendSwitch('disable-background-timer-throttling')
-app.commandLine.appendSwitch('disable-renderer-backgrounding')
 let turnOrigin = ''
 try {
   const { turnEndpoint } = JSON.parse(readFileSync(join(renderer, 'turn-endpoint.json'), 'utf8'))
@@ -148,11 +145,10 @@ function activePicker(event) {
 }
 
 function setupPicker() {
-  const supportsSystemAudio = process.platform === 'win32' || process.platform === 'darwin'
   ipcMain.handle('capture:list', event => {
     const { sources, audioRequested } = activePicker(event)
     return {
-      systemAudio: supportsSystemAudio && audioRequested,
+      systemAudio: process.platform === 'win32' && audioRequested,
       sources: sources.map(({ name, thumbnail }) => ({ name, thumbnail: thumbnail.isEmpty() ? '' : thumbnail.toDataURL() })),
     }
   })
@@ -162,7 +158,7 @@ function setupPicker() {
     const source = Number.isInteger(index) ? state.sources[index] : undefined
     if (source) {
       state.selection = { video: source }
-      if (includeAudio === true && supportsSystemAudio && state.audioRequested) state.selection.audio = 'loopback'
+      if (includeAudio === true && process.platform === 'win32' && state.audioRequested) state.selection.audio = 'loopback'
     }
     state.window.close()
   })
@@ -178,7 +174,7 @@ function createWindow() {
   const window = new BrowserWindow({
     title: 'iConnect', width: 1140, height: 810, minWidth: 360, minHeight: 550,
     backgroundColor: '#fff3e7', autoHideMenuBar: true,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   })
   mainWindow = window
   restrictNavigation(window)

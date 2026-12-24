@@ -22,8 +22,6 @@ export const firebaseConfig = emulator ? {
 
 export const stun: RTCIceServer[] = emulator ? [] : [
   { urls: 'stun:stun.turnix.io:3478' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' },
 ]
 
 export const turnEndpoint: string | undefined = emulator ? undefined : desktop?.turnEndpoint || env.VITE_TURN_ENDPOINT

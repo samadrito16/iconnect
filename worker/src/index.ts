@@ -1,7 +1,6 @@
 import { seats, validRoom, type Seat } from '../../src/room'
 import { issueCredentials, TurnixError } from './credentials'
 import { checkSeat, verifyUser } from './membership'
-import { requestLocation } from './regions'
 
 interface Limit { limit(value: { key: string }): Promise<{ success: boolean }> }
 export interface Env {
@@ -80,10 +79,7 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     return reply(502, { error: 'Room verification unavailable', detail })
   }
   try {
-    const location = requestLocation(request)
-    return reply(200, await deps.issueCredentials(env.TURNIX_API_TOKEN, {
-      source, room: input.room, uid, ...(location ? { location } : {}),
-    }))
+    return reply(200, await deps.issueCredentials(env.TURNIX_API_TOKEN, { source, room: input.room, uid }))
   } catch (error) {
     if (error instanceof TurnixError && error.status === 429) return reply(503, { error: 'TURN usage limit reached' })
     return reply(502, { error: 'TURN temporarily unavailable' })

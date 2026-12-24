@@ -1,9 +1,16 @@
-import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit } from '../settings'
+import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit, type ScreenResolution } from '../settings'
 
 const cameraSizes: Record<CameraResolution, { width: number; height: number }> = {
   '480p': { width: 854, height: 480 },
   '720p': { width: 1280, height: 720 },
   '1080p': { width: 1920, height: 1080 },
+}
+
+const screenSizes: Record<Exclude<ScreenResolution, 'auto' | 'native'>, { width: number; height: number }> = {
+  '1080p': { width: 1920, height: 1080 },
+  '1440p': { width: 2560, height: 1440 },
+  macbook: { width: 2560, height: 1600 },
+  '4k': { width: 3840, height: 2160 },
 }
 
 function fpsConstraint(fps: FpsLimit) {
@@ -40,12 +47,15 @@ export const macbookScreenConstraints: MediaTrackConstraints = {
   width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 },
 }
 
-export function applyScreenContentHint(track: MediaStreamTrack, hint: '' | 'text' = 'text') {
+export function screenContentHint(settings: CallSettings): 'motion' | 'text' {
+  return settings.screenPriority === 'motion' ? 'motion' : 'text'
+}
+
+export function applyScreenContentHint(track: MediaStreamTrack, settings: CallSettings) {
   if (!('contentHint' in track)) return
-  try { track.contentHint = hint }
-  catch { /* Try the older detail hint below when text is requested. */ }
-  if (hint === 'text' && track.contentHint !== 'text') {
-    try { track.contentHint = 'detail' } catch { /* Optional hint. */ }
+  try { track.contentHint = screenContentHint(settings) }
+  catch {
+    try { track.contentHint = settings.screenPriority === 'text' ? 'detail' : 'motion' } catch { /* Optional hint. */ }
   }
 }
 
@@ -66,10 +76,12 @@ function isMacOS(env: ScreenEnvironment) {
 /** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
   const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
-  if (settings.screenResolution !== 'auto') {
-    // Capture the source at its available size. Fixed output sizes are applied
-    // to the RTP sender so an early capture resize cannot discard detail.
+  if (settings.screenResolution === 'native') {
     return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
+  }
+  if (settings.screenResolution !== 'auto') {
+    const { width, height } = screenSizes[settings.screenResolution]
+    return { width: { ideal: width }, height: { ideal: height }, frameRate }
   }
   const current: ScreenEnvironment = env ?? {
     platform: typeof navigator !== 'undefined' ? navigator.platform : undefined,
@@ -95,7 +107,7 @@ export async function captureScreen(settings: CallSettings = DEFAULT_SETTINGS) {
   }
   const stream = await navigator.mediaDevices.getDisplayMedia(options)
   const [video] = stream.getVideoTracks()
-  if (video) applyScreenContentHint(video)
+  if (video) applyScreenContentHint(video, settings)
   const [audio] = stream.getAudioTracks()
   if (audio && 'contentHint' in audio) audio.contentHint = 'music'
   return stream
@@ -114,7 +126,7 @@ export function applyTrackConstraints(
       ? cameraConstraintsFor(settings)
       : screenConstraints(undefined, settings)
   return Promise.all(tracks.filter(track => track.readyState === 'live').map(async track => {
-    if (kind === 'screen') applyScreenContentHint(track)
+    if (kind === 'screen') applyScreenContentHint(track, settings)
     if (typeof track.applyConstraints !== 'function') return false
     try { await track.applyConstraints(constraints); return true } catch { return false }
   })).then(results => results.every(Boolean))

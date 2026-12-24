@@ -60,7 +60,6 @@ test('in-call settings keep focus while connection stats update', async ({ brows
 
   await first.getByRole('button', { name: 'Settings' }).click()
   const dialog = first.getByRole('dialog', { name: 'Call & media settings' })
-  await expect(dialog.getByLabel('Content priority')).toHaveCount(0)
   const fps = dialog.getByRole('group', { name: 'Screen sharing' }).getByLabel('Frame rate')
   await fps.focus()
   // Peer stats refresh every two seconds while the call is active.
@@ -72,36 +71,6 @@ test('in-call settings keep focus while connection stats update', async ({ brows
   await dialog.getByRole('button', { name: 'Done' }).click()
   await first.getByRole('button', { name: 'Settings' }).click()
   await expect(fps).toHaveValue('60')
-})
-
-test('fixed screen size scales a larger source without switching to motion mode', async ({ browser, baseURL }) => {
-  const presenter = await guest(browser, 'Alex', baseURL!, false, { width: 2560, height: 1440 })
-  await presenter.evaluate(() => {
-    const peers = new Set<RTCPeerConnection>()
-    Object.assign(window, { screenSizePeers: peers })
-    const getStats = RTCPeerConnection.prototype.getStats
-    RTCPeerConnection.prototype.getStats = function (selector) {
-      peers.add(this)
-      return getStats.call(this, selector)
-    }
-  })
-  await connect(presenter, 'Create room')
-  const viewer = await guest(browser, 'Bryn', presenter.url())
-  await connect(viewer)
-  await presenter.getByRole('button', { name: 'Settings' }).click()
-  const dialog = presenter.getByRole('dialog', { name: 'Call & media settings' })
-  const screen = dialog.getByRole('group', { name: 'Screen sharing' })
-  await screen.getByLabel('Resolution').selectOption('1080p')
-  await dialog.getByRole('button', { name: 'Done' }).click()
-  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
-  await hasFrames(viewer, 'Shared screen video')
-  await expect.poll(() => presenter.evaluate(() => {
-    const peers = (window as Window & { screenSizePeers?: Set<RTCPeerConnection> }).screenSizePeers
-    const sender = [...peers ?? []].filter(peer => peer.connectionState !== 'closed')
-      .flatMap(peer => peer.getSenders()).find(item => item.track?.contentHint === 'text')
-    const params = sender?.getParameters()
-    return { scale: params?.encodings[0]?.scaleResolutionDownBy, preference: params?.degradationPreference }
-  }), { timeout: 15_000 }).toEqual({ scale: expect.closeTo(4 / 3, 2), preference: 'maintain-resolution' })
 })
 
 test('device menus support keyboard and pointer selection', async ({ browser, baseURL }) => {
@@ -272,51 +241,10 @@ test('the opt-in overlay updates with live camera and screen stats', async ({ br
 
 type VideoPressure = { peers: Set<RTCPeerConnection>; samples: number }
 
-test('changing the codec during screen sharing changes the negotiated video codec', async ({ browser, baseURL }) => {
-  test.setTimeout(75_000)
-  const presenter = await guest(browser, 'Alex', baseURL!)
-  const supported = await presenter.evaluate(() =>
-    RTCRtpSender.getCapabilities('video')?.codecs.map(codec => codec.mimeType.toLowerCase()) ?? [])
-  const codecs = (['H264', 'VP9', 'AV1'] as const).filter(codec => supported.includes(`video/${codec.toLowerCase()}`))
-  test.skip(codecs.length < 2, 'At least two screen codecs must be available in this browser.')
-  await presenter.evaluate(() => {
-    const peers = new Set<RTCPeerConnection>()
-    Object.assign(window, { codecTestPeers: peers })
-    const getStats = RTCPeerConnection.prototype.getStats
-    RTCPeerConnection.prototype.getStats = function (selector) {
-      peers.add(this)
-      return getStats.call(this, selector)
-    }
-  })
-  await connect(presenter, 'Create room')
-  const viewer = await guest(browser, 'Bryn', presenter.url())
-  await connect(viewer)
-  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
-  await hasFrames(viewer, 'Shared screen video')
-  for (const codec of codecs) {
-    await presenter.getByRole('button', { name: 'Settings' }).click()
-    await presenter.getByLabel('Video codec').selectOption(codec)
-    await presenter.getByRole('button', { name: 'Done' }).click()
-    await expect.poll(() => presenter.evaluate(async () => {
-      const peers = (window as Window & { codecTestPeers?: Set<RTCPeerConnection> }).codecTestPeers
-      for (const peer of peers ?? []) {
-        if (peer.connectionState === 'closed') continue
-        const stats = await peer.getStats()
-        for (const stat of stats.values()) {
-          if (stat.type === 'outbound-rtp' && stat.kind === 'video' && stat.framesEncoded > 0) {
-            return stats.get(stat.codecId)?.mimeType?.toLowerCase()
-          }
-        }
-      }
-      return undefined
-    }), { timeout: 15_000 }).toBe(`video/${codec.toLowerCase()}`)
-  }
-})
-
-test('text sharing adapts under bandwidth pressure and recovers when bandwidth returns', async ({ browser, baseURL }) => {
+test('text sharing reduces its frame-rate target on a constrained path and recovers', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   await presenter.evaluate(() => {
-    const pressure = { bandwidth: 100_000, samples: 0, peers: new Set<RTCPeerConnection>() }
+    const pressure = { bandwidth: 100_000, peers: new Set<RTCPeerConnection>() }
     Object.assign(window, { screenPressure: pressure })
     const getStats = RTCPeerConnection.prototype.getStats
     RTCPeerConnection.prototype.getStats = async function (selector) {
@@ -331,7 +259,6 @@ test('text sharing adapts under bandwidth pressure and recovers when bandwidth r
         }
       }
       pressure.peers.add(this)
-      pressure.samples += 1
       return constrained as RTCStatsReport
     }
   })
@@ -345,49 +272,16 @@ test('text sharing adapts under bandwidth pressure and recovers when bandwidth r
       screenPressure?: { bandwidth: number; peers: Set<RTCPeerConnection> }
     }
     const sender = [...screenPressure?.peers ?? []].filter(peer => peer.connectionState !== 'closed')
-      .flatMap(peer => peer.getSenders()).find(item => item.track?.kind === 'video')
+      .flatMap(peer => peer.getSenders()).find(item => item.track?.contentHint === 'text')
     const params = sender?.getParameters()
     return { fps: params?.encodings[0]?.maxFramerate, preference: params?.degradationPreference }
   })
-  await expect.poll(() => presenter.evaluate(() => (window as Window & {
-    screenPressure?: { samples: number }
-  }).screenPressure?.samples ?? 0), { timeout: 15_000 }).toBeGreaterThanOrEqual(4)
-  await expect.poll(screenParameters).toEqual({ fps: 15, preference: 'maintain-resolution' })
+  await expect.poll(screenParameters, { timeout: 15_000 }).toEqual({ fps: 2, preference: 'maintain-resolution' })
   await presenter.evaluate(() => {
     const { screenPressure } = window as Window & { screenPressure?: { bandwidth: number } }
     screenPressure!.bandwidth = 8_000_000
   })
-  await expect.poll(screenParameters, { timeout: 20_000 }).toEqual({ fps: 30, preference: 'maintain-resolution' })
-})
-
-test('in-call stats can be opened and copied during screen sharing', async ({ browser, baseURL }) => {
-  const presenter = await guest(browser, 'Alex', baseURL!)
-  await presenter.context().grantPermissions(['camera', 'microphone', 'clipboard-read', 'clipboard-write'])
-  await connect(presenter, 'Create room')
-  const viewer = await guest(browser, 'Bryn', presenter.url())
-  await connect(viewer)
-  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
-  await hasFrames(viewer, 'Shared screen video')
-  await presenter.getByRole('button', { name: 'Show stats' }).click()
-  await expect(presenter.getByRole('heading', { name: 'Sent screen' })).toBeVisible()
-  await expect(presenter.getByText('ICE connection details', { exact: true })).toBeVisible()
-  await presenter.getByRole('button', { name: 'Copy diagnostics' }).click()
-  await expect(presenter.getByText('Copied. Paste it into chat.')).toBeVisible()
-  const report = await presenter.evaluate(() => navigator.clipboard.readText())
-  expect(report).toContain('WebRTC path estimate:')
-  expect(report).toContain('ICE states:')
-  expect(report).toContain('ICE candidates gathered:')
-  expect(report).toContain('ICE failed direct types')
-  expect(report).toContain('Sent screen')
-  expect(report).not.toContain('Bryn')
-  expect(report).not.toContain(new URL(presenter.url()).searchParams.get('room'))
-  await presenter.evaluate(() => {
-    navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied') }
-  })
-  await presenter.getByRole('button', { name: 'Copy diagnostics' }).click()
-  await expect(presenter.getByRole('textbox', { name: 'Diagnostics report' })).toHaveValue(/Sent screen/)
-  await presenter.getByRole('button', { name: 'Hide stats' }).click()
-  await expect(presenter.getByText('Connection stats', { exact: true })).toHaveCount(0)
+  await expect.poll(screenParameters, { timeout: 18_000 }).toEqual({ fps: 60, preference: 'maintain-resolution' })
 })
 
 test('sustained bandwidth pressure leaves the presenting camera and screen settings in place', async ({ browser, baseURL }) => {
@@ -426,8 +320,7 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
     return Object.fromEntries(senders.filter(sender => sender.track?.kind === 'video').map(sender => {
       const { degradationPreference, encodings } = sender.getParameters()
       const { width, height } = sender.track!.getSettings()
-      const key = sender.track!.contentHint === 'motion' ? 'camera' : 'screen'
-      return [key, {
+      return [sender.track!.contentHint, {
         degradationPreference,
         maxFramerate: encodings[0].maxFramerate ?? null,
         scale: encodings[0].scaleResolutionDownBy ?? 1,
@@ -436,10 +329,10 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
     }))
   })
   expect(configurations).toMatchObject({
-    camera: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
-    screen: { degradationPreference: 'maintain-resolution', scale: 1 },
+    motion: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
+    text: { degradationPreference: 'maintain-resolution', scale: 1 },
   })
-  expect(configurations.camera.scale).toBeCloseTo(Math.max(1, (configurations.camera.shortSide ?? 0) / 480))
+  expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
 })
 
 test('screen audio negotiates 128 kbps Opus and preserves distinct playback channels', async ({ browser, baseURL }) => {
@@ -615,51 +508,6 @@ test('replaces a connection when ICE gathering produces no candidates', async ({
   const counts = await Promise.all([presenter, viewer].map(page =>
     page.evaluate(() => (window as Window & { stalledPeers?: RTCPeerConnection[] }).stalledPeers?.length ?? 0)))
   expect(Math.max(...counts)).toBeGreaterThan(1)
-})
-
-test('prefers direct ICE and installs TURN when direct checks cannot connect', async ({ browser, baseURL }) => {
-  const enableTestRelay = (page: Page, blockDirect: boolean) => page.evaluate(async block => {
-    // Use a local, non-serving TURN address to observe fallback without an external service.
-    const modulePath = '/src/webrtc/ice.ts'
-    const { RelayCredentials } = await import(/* @vite-ignore */ modulePath)
-    Object.defineProperty(RelayCredentials.prototype, 'available', { get: () => true })
-    RelayCredentials.prototype.get = async () => [{
-      urls: 'turn:127.0.0.1:3478?transport=udp', username: 'test', credential: 'test',
-    }]
-    const events: string[] = []
-    Object.assign(window, { iceTestEvents: events })
-    const Native = RTCPeerConnection
-    window.RTCPeerConnection = class extends Native {
-      setConfiguration(config: RTCConfiguration) {
-        if (config.iceServers?.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls])
-          .some(url => /^turns?:/i.test(url)))) events.push('TURN installed')
-        super.setConfiguration(config)
-      }
-      addIceCandidate(candidate?: RTCIceCandidateInit | null) {
-        return block ? Promise.resolve() : super.addIceCandidate(candidate)
-      }
-    }
-  }, blockDirect)
-  const events = (page: Page) => page.evaluate(() =>
-    (window as Window & { iceTestEvents?: string[] }).iceTestEvents ?? [])
-  for (const blockDirect of [false, true]) {
-    const first = await guest(browser, 'Alex', baseURL!)
-    await enableTestRelay(first, blockDirect)
-    await connect(first, 'Create room')
-    const second = await guest(browser, 'Bryn', first.url())
-    await enableTestRelay(second, blockDirect)
-    await connect(second)
-    if (blockDirect) {
-      await expect.poll(async () => [...await events(first), ...await events(second)],
-        { timeout: 20_000 }).toContain('TURN installed')
-    } else {
-      await first.getByRole('button', { name: 'Show stats' }).click()
-      await expect(first.getByText('Direct', { exact: true })).toBeVisible({ timeout: 12_000 })
-      await first.waitForTimeout(6000)
-      expect([...await events(first), ...await events(second)]).not.toContain('TURN installed')
-    }
-    await Promise.all([first, second].map(page => page.getByRole('button', { name: 'Leave', exact: true }).click()))
-  }
 })
 
 test('a presenter rejoins on browser online and resumes the original screen capture', async ({ browser, baseURL }) => {

@@ -249,8 +249,6 @@ body:has(.screen-share) { min-height: 0; }
 .call.screen-share { flex: 1; min-height: 0; padding: 8px 12px; gap: 8px; }
 .screen-share > :not(.call-stage) { flex: none; }
 .room-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.room-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.screen-share .room-heading .room-actions { flex: none; }
 .room-heading h1 { font-size: clamp(24px, 3vw, 33px); }
 .room-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 5px; font-size: 13px; color: var(--muted); }
 .screen-share .room-heading > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
@@ -284,9 +282,6 @@ body:has(.screen-share) { min-height: 0; }
 .stats-overlay[open] { width: 330px; }
 .stats-overlay summary { cursor: pointer; font-size: 13px; font-weight: 650; }
 .stats-overlay summary:focus-visible { outline-color: #ffc584; }
-.stats-copy { margin-top: 6px; padding: 4px 8px; border: 1px solid currentColor; border-radius: 8px; color: #fff4e8; }
-.stats-copy-status { display: block; color: #e1bda6; }
-.stats-overlay textarea { width: 100%; min-height: 100px; color: #2d1b14; }
 .stats-overlay h2, .stats-overlay h3 { font-weight: 650; }
 .stats-overlay p, .stats-metrics dt { color: #e1bda6; }
 .stats-peer { margin-top: 6px; padding-top: 6px; border-top: 1px solid #79503b; }
@@ -299,8 +294,6 @@ body:has(.screen-share) { min-height: 0; }
 }
 .stats-advice button { color: #fff4e8; margin-top: 4px; }
 .stats-stream { margin-top: 5px; }
-.stats-ice { margin-top: 6px; }
-.stats-ice pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 .stats-metrics { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .stats-metrics div { display: flex; flex-wrap: wrap; column-gap: 4px; min-width: 0; }
 .call-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -460,11 +453,6 @@ body:has(.screen-share) { min-height: 0; }
     grid-auto-columns: clamp(96px, 26vw, 136px);
     overflow-x: auto;
   }
-}
-@media (max-width: 520px) {
-  .room-heading { flex-wrap: wrap; gap: 6px; }
-  .room-actions { justify-content: flex-start; }
-  .screen-share .room-heading .room-actions { flex: 0 1 100%; }
 }
 .header-settings { min-height: 38px; padding: 6px 12px; }
 .settings-backdrop {
