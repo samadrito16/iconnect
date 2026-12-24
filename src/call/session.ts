@@ -1,4 +1,4 @@
-import { RoomConnection, RoomFull } from '../firebase/room'
+import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
 import { applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
@@ -30,12 +30,20 @@ export class CallSession {
   private retries = 0
   private pendingScreen?: MediaStream
   private pendingInputs = new Set<'audio' | 'video'>()
+  private online = () => {
+    if (this.view.stage === 'Reconnecting' && !this.room) {
+      clearTimeout(this.reconnectTimer)
+      void this.connect()
+    }
+    for (const peer of this.peers.values()) peer.retry(false)
+  }
 
   constructor(
     readonly roomId: string, private name: string, private local: MediaStream,
     private change: (view: CallView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
     local.getTracks().forEach(track => { track.onended = () => this.syncMedia() })
+    window.addEventListener('online', this.online)
   }
 
   updateSettings(settings: CallSettings) {
@@ -48,37 +56,67 @@ export class CallSession {
   }
 
   async connect() {
-    if (this.closed) return
-    const room = new RoomConnection(this.roomId)
-    this.room = room
+    if (this.closed || this.room) return
+    if (!navigator.onLine) {
+      this.update({ stage: 'Reconnecting', notice: 'Waiting for your network connection…' })
+      return
+    }
+    let room: RoomConnection | undefined
     let deadline: ReturnType<typeof setTimeout> | undefined
     try {
+      room = new RoomConnection(this.roomId)
+      const joiningRoom = room
+      this.room = room
+      const timeout = new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('Signaling is unreachable.')), 10_000)
+      })
       const uid = await Promise.race([
-        room.join({ name: this.name, ...this.mediaStatus() }, () => this.disconnected(room)),
-        new Promise<never>((_, reject) => {
-          deadline = setTimeout(() => reject(new Error('Signaling is unreachable. Check your connection and Firebase settings.')), 10_000)
-        }),
+        room.join({ name: this.name, ...this.mediaStatus() }, () => this.disconnected(joiningRoom)), timeout,
       ])
       if (this.closed || this.room !== room) return
+      const screen = this.view.screen
+      let presenter: Presenter | null = null
+      let notice: string | undefined
+      if (screen) {
+        try {
+          presenter = await Promise.race([room.claimPresenter(), timeout])
+          if (this.closed || this.room !== room) return
+          if (this.view.screen !== screen) {
+            void room.releasePresenter()
+            presenter = null
+          }
+        } catch (error) {
+          if (this.closed || this.room !== room) return
+          if (!(error instanceof PresenterBusy)) throw error
+          stopTracks(screen)
+          this.update({ screen: undefined })
+          notice = error.message
+        }
+      }
       this.retries = 0
       const relay = new RelayCredentials(room)
       this.relay = relay
-      this.update({ uid, stage: 'In call', notice: undefined })
+      if (relay.available && !relay.initial.length) void relay.get().catch(() => {})
+      this.update({ uid, presenter, stage: 'In call', notice })
       room.watch(roster => {
-        if (this.room === room && !this.closed) this.setRoster(roster, room, relay)
+        if (this.room === joiningRoom && !this.closed) this.setRoster(roster, joiningRoom, relay)
       }, presenter => {
         if (this.room === room && !this.closed) this.update({ presenter })
       })
     } catch (error) {
-      room.close()
+      room?.close()
       if (this.closed || this.room !== room) return
       this.room = undefined
-      if (this.view.stage === 'Reconnecting' && this.retries < 4) {
+      if (!(error instanceof RoomFull) && (this.view.stage === 'Reconnecting' || !navigator.onLine)) {
+        if (this.view.stage !== 'Reconnecting') {
+          this.update({ stage: 'Reconnecting', notice: 'Waiting for your network connection…' })
+        }
         this.scheduleReconnect()
         return
       }
+      stopTracks(this.view.screen)
       this.update({
-        stage: 'Disconnected',
+        stage: 'Disconnected', screen: undefined,
         notice: error instanceof RoomFull ? error.message :
           'Couldn’t join the room. Check your internet connection and Firebase configuration.',
       })
@@ -169,6 +207,7 @@ export class CallSession {
   close() {
     if (this.closed) return
     this.closed = true
+    window.removeEventListener('online', this.online)
     clearTimeout(this.reconnectTimer)
     this.clearPeers()
     stopTracks(this.pendingScreen)
@@ -245,15 +284,15 @@ export class CallSession {
     this.room = undefined
     this.clearPeers()
     stopTracks(this.pendingScreen)
-    stopTracks(this.view.screen)
     room.close()
-    this.update({ ...initialView(), stage: 'Reconnecting', notice: 'Signaling disconnected. Rejoining the room…' })
+    this.update({ ...initialView(), screen: this.view.screen, stage: 'Reconnecting', notice: 'Signaling disconnected. Rejoining the room…' })
     this.scheduleReconnect()
   }
 
   private scheduleReconnect() {
-    this.retries += 1
-    this.reconnectTimer = setTimeout(() => { void this.connect() }, 1200 * this.retries)
+    clearTimeout(this.reconnectTimer)
+    const delay = Math.min(30_000, 1200 * 2 ** Math.min(this.retries++, 5))
+    this.reconnectTimer = setTimeout(() => { void this.connect() }, delay)
   }
 
   private clearPeers() {

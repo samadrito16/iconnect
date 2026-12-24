@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Maximize2, MonitorUp } from 'lucide-react'
 import { RemoteAudio, VideoFeed } from './Media'
 
-export function SharedScreen({ name, videoTrack, audioTrack }: {
-  name: string; videoTrack?: MediaStreamTrack; audioTrack?: MediaStreamTrack
+export function SharedScreen({ name, videoTrack, audioTrack, reconnecting }: {
+  name: string; videoTrack?: MediaStreamTrack; audioTrack?: MediaStreamTrack; reconnecting: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const fullscreenButton = useRef<HTMLButtonElement>(null)
@@ -46,7 +46,9 @@ export function SharedScreen({ name, videoTrack, audioTrack }: {
       </button>
     </div>
     <div className="screen-frame">
-      {videoTrack ? <VideoFeed ref={videoRef} track={videoTrack} label="Shared screen video" /> : <p>Connecting to the shared screen…</p>}
+      {videoTrack && <VideoFeed ref={videoRef} track={videoTrack} label="Shared screen video" />}
+      {reconnecting ? <p className="screen-reconnecting" role="status">Reconnecting to the shared screen…</p> :
+        !videoTrack && <p>Connecting to the shared screen…</p>}
       {audioTrack && <RemoteAudio track={audioTrack} label="shared audio" />}
     </div>
     {fullscreenError && <p className="screen-fullscreen-error" role="status">{fullscreenError}</p>}

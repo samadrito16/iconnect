@@ -9,6 +9,12 @@ export class RelayCredentials {
 
   get available() { return Boolean(turnEndpoint || manualTurn.length) }
 
+  get initial(): RTCIceServer[] {
+    if (!turnEndpoint) return manualTurn
+    if (this.cached && this.cached.expiresAt > Date.now() + 60_000) return this.cached.iceServers
+    return []
+  }
+
   get() {
     if (!turnEndpoint) return Promise.resolve(manualTurn)
     if (this.cached && this.cached.expiresAt > Date.now() + 60_000) {

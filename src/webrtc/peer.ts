@@ -15,7 +15,7 @@ export type PeerStatus = 'Connecting' | 'Connected' | 'Reconnecting' | 'Unavaila
 export type MediaTracks = Partial<Record<MediaRole, MediaStreamTrack>>
 
 export class Peer {
-  private pc = new RTCPeerConnection({ iceServers: stun })
+  private pc: RTCPeerConnection
   private channel: ReturnType<typeof pairSignals>
   private unsubscribe: () => void
   private polite: boolean
@@ -25,6 +25,7 @@ export class Peer {
   private remoteGeneration?: string
   private offerGeneration?: string
   private iceGenerations = new Map<string, string>()
+  private remoteUfrags = new Set<string>()
   private candidates = new Map<string, RTCIceCandidateInit[]>()
   private ignored = new Set<string>()
   private roles: TrackRoles = {}
@@ -36,8 +37,9 @@ export class Peer {
   private reconnect?: ReturnType<typeof setTimeout>
   private renew?: ReturnType<typeof setInterval>
   private samples: ReturnType<typeof setInterval>
-  private attempted = false
-  private usingRelay = false
+  private restartAttempts = 0
+  private mutedScreenSince?: number
+  private screenStalled = false
   private relayConfiguration = ''
   private retrying = false
   private stats: ConnectionStats = { video: [] }
@@ -47,9 +49,15 @@ export class Peer {
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
+    const initialIce = [...stun, ...relay.initial]
+    this.relayConfiguration = JSON.stringify(initialIce)
+    this.pc = new RTCPeerConnection({
+      iceServers: initialIce,
+      ...(initialIce.length ? { iceCandidatePoolSize: 2 } : {}),
+    })
     this.channel = pairSignals(room, local, remote)
     this.polite = local.localeCompare(remote, 'en') > 0
-    this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.setStatus('Unavailable'))
+    this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.connectionError())
     this.pc.onnegotiationneeded = () => this.queue(async () => {
       if (this.pc.signalingState !== 'stable') return
       const generation = newRoom()
@@ -66,8 +74,10 @@ export class Peer {
     }
     this.pc.ontrack = () => this.publish()
     this.pc.onconnectionstatechange = () => this.connectionChanged()
+    this.pc.oniceconnectionstatechange = () => this.connectionChanged()
     this.samples = setInterval(() => this.queue(() => this.sample()), 2000)
-    this.reconnect = setTimeout(() => this.retry(false), 12_000)
+    this.scheduleRetry(12_000)
+    if (initialIce.length > stun.length) this.renew = setInterval(() => this.renewRelay(), 60_000)
   }
 
   setTracks(tracks: MediaTracks) {
@@ -109,7 +119,9 @@ export class Peer {
 
   // An empty-media participant still needs an offer to receive remote tracks.
   start() {
-    if (!this.polite) this.pc.createDataChannel('connection')
+    this.queue(() => {
+      if (!this.polite) this.pc.createDataChannel('connection')
+    })
   }
 
   setPresenting(presenting: boolean) {
@@ -134,34 +146,52 @@ export class Peer {
 
   retry(manual = true) {
     if (this.closed || this.retrying) return
-    clearTimeout(this.reconnect)
-    if (!manual && this.attempted) {
-      this.setStatus('Unavailable')
+    this.cancelRetry()
+    if (!manual && this.isHealthy()) {
+      this.connectionChanged()
       return
     }
-    this.retrying = true
-    this.attempted = true
     this.setStatus('Reconnecting')
+    if (!navigator.onLine) return
+    this.retrying = true
+    const attempt = this.restartAttempts++
     void (async () => {
-      let iceServers: RTCIceServer[] = stun
+      let iceServers = this.pc.getConfiguration().iceServers ?? stun
       if (this.relay.available) {
         try {
           iceServers = [...stun, ...await this.relay.get()]
-          this.usingRelay = iceServers.length > stun.length
         } catch {
-          // A direct restart can still succeed after a network transition.
+          // Retry with the configured servers if fresh TURN credentials are unavailable.
         }
       }
-      this.queue(() => {
-        this.retrying = false
-        if (this.pc.connectionState === 'connected' && !manual) return
-        this.pc.setConfiguration({ iceServers })
-        this.relayConfiguration = JSON.stringify(iceServers)
-        this.pc.restartIce()
-        if (this.usingRelay && !this.renew) {
-          this.renew = setInterval(() => this.renewRelay(), 60_000)
+      this.queue(async () => {
+        try {
+          if ((!manual && this.isHealthy()) || !navigator.onLine) return
+          // An unanswered offer can prevent negotiationneeded from running again.
+          if (this.pc.signalingState === 'have-local-offer') {
+            await this.pc.setLocalDescription({ type: 'rollback' })
+            if (this.closed) return
+            if (this.offerGeneration) this.ignore(this.offerGeneration)
+            this.offerGeneration = undefined
+          }
+          const signature = JSON.stringify(iceServers)
+          if (signature !== this.relayConfiguration) {
+            try {
+              this.pc.setConfiguration({ iceServers })
+              this.relayConfiguration = signature
+            } catch {
+              // Continue with ICE restart if dynamic configuration update is rejected.
+            }
+          }
+          this.pc.restartIce()
+          if (iceServers.length > stun.length && !this.renew) {
+            this.renew = setInterval(() => this.renewRelay(), 60_000)
+          }
+        } finally {
+          this.retrying = false
+          if (!this.closed && this.isHealthy()) this.connectionChanged()
+          else if (!this.closed && navigator.onLine) this.scheduleRetry(Math.min(30_000, 8_000 * 2 ** Math.min(attempt, 2)))
         }
-        this.reconnect = setTimeout(() => this.retry(false), 12_000)
       })
     })()
   }
@@ -170,7 +200,7 @@ export class Peer {
     if (this.closed) return
     this.closed = true
     this.unsubscribe()
-    clearTimeout(this.reconnect)
+    this.cancelRetry()
     clearInterval(this.samples)
     clearInterval(this.renew)
     this.pc.close()
@@ -179,20 +209,29 @@ export class Peer {
   private queue(work: () => void | Promise<void>) {
     this.tasks = this.tasks.then(async () => {
       if (!this.closed) await work()
-    }).catch(() => {
-      if (!this.closed && this.status !== 'Connected') this.setStatus('Unavailable')
-    })
+    }).catch(() => this.connectionError())
   }
 
   private send(signal: Signal) {
-    void this.channel.send(signal).catch(() => {
-      if (!this.closed && this.status !== 'Connected') this.setStatus('Unavailable')
-    })
+    void this.channel.send(signal).catch(() => this.connectionError())
   }
 
   private async describe(generation: string) {
     this.localGeneration = generation
-    await this.pc.setLocalDescription()
+    if (Object.values(this.roles).includes('screenAudio')) {
+      const local = this.pc.signalingState === 'have-remote-offer' ? await this.pc.createAnswer() : await this.pc.createOffer()
+      if (this.closed) return
+      const sdp = local.sdp && preferScreenAudio(local.sdp, this.roles)
+      // The decoder uses the local description to determine whether to play Opus in stereo.
+      try {
+        await this.pc.setLocalDescription({ type: local.type, sdp })
+      } catch (error) {
+        if (this.closed || sdp === local.sdp) throw error
+        await this.pc.setLocalDescription(local)
+      }
+    } else {
+      await this.pc.setLocalDescription()
+    }
     const description = this.pc.localDescription
     if (!description || this.closed) return
     const roles: TrackRoles = {}
@@ -203,24 +242,30 @@ export class Peer {
       this.iceGenerations.set(fragment, generation)
     }
     while (this.iceGenerations.size > 8) this.iceGenerations.delete(this.iceGenerations.keys().next().value!)
-    const sdp = preferScreenAudio(description.sdp, this.roles)
-    this.send({ kind: 'description', generation, description: { type: description.type, sdp }, roles })
+    this.send({ kind: 'description', generation, description: description.toJSON(), roles })
     if (description.type === 'answer') await this.configureSenders()
   }
 
   private async receive(signal: Signal) {
     const { generation } = signal
-    if (this.ignored.has(generation)) return
     if (signal.kind === 'candidate') {
-      if (this.remoteGeneration === generation) await this.pc.addIceCandidate(signal.candidate).catch(() => {})
-      else {
-        if (this.candidates.size >= 8 && !this.candidates.has(generation)) return
-        const queued = this.candidates.get(generation) ?? []
-        if (queued.length < 64) queued.push(signal.candidate)
-        this.candidates.set(generation, queued)
+      const matchingUfrag = Boolean(
+        this.pc.remoteDescription &&
+        signal.candidate.usernameFragment &&
+        this.remoteUfrags.has(signal.candidate.usernameFragment),
+      )
+      if (this.remoteGeneration === generation || matchingUfrag) {
+        await this.pc.addIceCandidate(signal.candidate).catch(() => {})
+        return
       }
+      if (this.ignored.has(generation)) return
+      if (this.candidates.size >= 8 && !this.candidates.has(generation)) return
+      const queued = this.candidates.get(generation) ?? []
+      if (queued.length < 64) queued.push(signal.candidate)
+      this.candidates.set(generation, queued)
       return
     }
+    if (this.ignored.has(generation)) return
 
     const offer = signal.description.type === 'offer'
     if (!offer && this.offerGeneration !== generation) return
@@ -232,12 +277,25 @@ export class Peer {
     if (this.remoteGeneration && this.remoteGeneration !== generation) this.ignore(this.remoteGeneration)
     await this.pc.setRemoteDescription(signal.description)
     if (this.closed) return
+    const ufrags = new Set(
+      Array.from((signal.description.sdp ?? '').matchAll(/^a=ice-ufrag:([^\r\n]+)$/gm), ([, ufrag]) => ufrag),
+    )
+    if (ufrags.size) this.remoteUfrags = ufrags
     this.remoteGeneration = generation
     this.offerGeneration = undefined
     this.roles = signal.roles
     this.publish()
-    for (const candidate of this.candidates.get(generation) ?? []) await this.pc.addIceCandidate(candidate).catch(() => {})
-    this.candidates.delete(generation)
+    for (const [gen, queued] of this.candidates) {
+      const relevant = gen === generation ||
+        queued.some(candidate => candidate.usernameFragment && this.remoteUfrags.has(candidate.usernameFragment))
+      if (!relevant) continue
+      for (const candidate of queued) {
+        if (gen === generation || (candidate.usernameFragment && this.remoteUfrags.has(candidate.usernameFragment))) {
+          await this.pc.addIceCandidate(candidate).catch(() => {})
+        }
+      }
+      this.candidates.delete(gen)
+    }
     if (offer) await this.describe(generation)
     else await this.configureSenders()
     if (this.pendingCodecRenegotiation && this.pc.signalingState === 'stable') {
@@ -251,19 +309,42 @@ export class Peer {
     this.candidates.delete(generation)
   }
 
+  private isHealthy() {
+    return this.pc.connectionState === 'connected' && this.pc.iceConnectionState !== 'disconnected' &&
+      this.pc.iceConnectionState !== 'failed' && !this.screenStalled
+  }
+
+  private cancelRetry() {
+    clearTimeout(this.reconnect)
+    this.reconnect = undefined
+  }
+
+  private scheduleRetry(delay: number) {
+    this.cancelRetry()
+    this.reconnect = setTimeout(() => {
+      this.reconnect = undefined
+      this.retry(false)
+    }, delay)
+  }
+
+  private connectionError() {
+    if (!this.closed && this.status === 'Connecting') this.setStatus('Unavailable')
+  }
+
   private connectionChanged() {
     if (this.closed) return
     const state = this.pc.connectionState
-    if (state === 'connected') {
-      clearTimeout(this.reconnect)
-      this.attempted = false
+    const ice = this.pc.iceConnectionState
+    if (this.isHealthy()) {
+      this.cancelRetry()
+      this.restartAttempts = 0
       this.setStatus('Connected')
-    } else if (state === 'failed') {
-      this.retry(false)
-    } else if (state === 'disconnected' && this.status !== 'Reconnecting') {
-      clearTimeout(this.reconnect)
+    } else if (this.screenStalled || state === 'failed' || ice === 'failed' || state === 'disconnected' || ice === 'disconnected') {
       this.setStatus('Reconnecting')
-      this.reconnect = setTimeout(() => this.retry(false), 3500)
+      if (!this.retrying && this.restartAttempts === 0) {
+        if (this.screenStalled || state === 'failed' || ice === 'failed') this.retry(false)
+        else if (this.reconnect === undefined) this.scheduleRetry(3500)
+      }
     }
   }
 
@@ -299,6 +380,17 @@ export class Peer {
     const next = readStats(await this.pc.getStats(), this.counters)
     if (this.closed) return
     this.stats = next
+    const receivedScreen = this.pc.getTransceivers().find(transceiver =>
+      transceiver.mid !== null && this.roles[transceiver.mid] === 'screen',
+    )?.receiver.track
+    // A motionless slide can decode no new frames and still be healthy.
+    if (receivedScreen?.readyState === 'live' && receivedScreen.muted) this.mutedScreenSince ??= Date.now()
+    else this.mutedScreenSince = undefined
+    const stalled = this.mutedScreenSince !== undefined && Date.now() - this.mutedScreenSince >= 6000
+    if (stalled !== this.screenStalled) {
+      this.screenStalled = stalled
+      this.connectionChanged()
+    }
     this.publish()
 
     const camera = this.senders.get('camera')
@@ -343,6 +435,7 @@ export class Peer {
   }
 
   private setStatus(status: PeerStatus) {
+    if (status === this.status) return
     this.status = status
     this.publish()
   }

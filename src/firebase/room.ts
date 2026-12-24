@@ -10,6 +10,10 @@ export class RoomFull extends Error {
   constructor() { super('This room has four participants. Try again when a place opens.') }
 }
 
+export class PresenterBusy extends Error {
+  constructor() { super('Someone else is already sharing.') }
+}
+
 export class RoomConnection {
   private service = openFirebase()
   private cleanup = new Map<DatabaseReference, OnDisconnect>()
@@ -83,7 +87,7 @@ export class RoomConnection {
     if (current) {
       // Rules allow this deletion only if the previous presenter has left.
       try { await remove(path) }
-      catch { throw new Error('Someone else is already sharing.') }
+      catch { throw new PresenterBusy() }
     }
     this.ensureOpen()
     try {
@@ -95,7 +99,7 @@ export class RoomConnection {
       return presenter
     } catch (error) {
       await this.disarm(path)
-      if (String(error).includes('PERMISSION_DENIED')) throw new Error('Someone else is already sharing.')
+      if (String(error).includes('PERMISSION_DENIED')) throw new PresenterBusy()
       throw error
     }
   }

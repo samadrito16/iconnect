@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { buildManualTurn, expandTurnUrls, manualTurn, stun } from '../../src/config'
 import { decodeSignal } from '../../src/firebase/signals'
 import {
   applyTrackConstraints, cameraConstraintsFor, macbookScreenConstraints,
@@ -395,5 +396,34 @@ describe('codec preferences and CPU fallback', () => {
       { id: 'bw', limited: true, limitation: 'bandwidth' },
       { id: 'ok', limited: false, limitation: undefined },
     ])
+  })
+})
+
+describe('TURN and STUN configuration', () => {
+  it('expands bare turn: URLs to UDP and TCP and preserves explicit transports', () => {
+    expect(expandTurnUrls('turn:free.expressturn.com:3478')).toEqual([
+      'turn:free.expressturn.com:3478?transport=udp',
+      'turn:free.expressturn.com:3478?transport=tcp',
+    ])
+    expect(expandTurnUrls('turn:a.example:3478?transport=tcp, turns:b.example:443')).toEqual([
+      'turn:a.example:3478?transport=tcp',
+      'turns:b.example:443',
+    ])
+    expect(buildManualTurn('turn:free.expressturn.com:3478', 'user', 'pass')).toEqual([{
+      urls: [
+        'turn:free.expressturn.com:3478?transport=udp',
+        'turn:free.expressturn.com:3478?transport=tcp',
+      ],
+      username: 'user',
+      credential: 'pass',
+    }])
+    expect(buildManualTurn('', 'user', 'pass')).toEqual([])
+    expect(stun[0].urls).toEqual(['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'])
+    expect(manualTurn[0]).toMatchObject({
+      urls: [
+        'turn:free.expressturn.com:3478?transport=udp',
+        'turn:free.expressturn.com:3478?transport=tcp',
+      ],
+    })
   })
 })

@@ -19,12 +19,35 @@ export const firebaseConfig = emulator ? {
   appId: env.VITE_FIREBASE_APP_ID,
 }
 
-export const stun: RTCIceServer[] = emulator ? [] : [{ urls: 'stun:stun.l.google.com:19302' }]
+export const stun: RTCIceServer[] = emulator ? [] : [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+]
 
+const defaultTurn = ['turn:free.expressturn.com:3478', '000000002113479908', 'cDMbIBj3qMsXT1jc5KK4ORy47OQ='] as const
 const turn = [env.VITE_TURN_URL, env.VITE_TURN_USERNAME, env.VITE_TURN_CREDENTIAL]
-export const manualTurn: RTCIceServer[] = !emulator && !desktop && turn.every(Boolean) ?
-  [{ urls: turn[0], username: turn[1], credential: turn[2] }] : []
+
+export function expandTurnUrls(rawUrl: string) {
+  return rawUrl.split(',').map(item => item.trim()).filter(Boolean).flatMap(url =>
+    /^turn:/i.test(url) && !/\?transport=/i.test(url)
+      ? [`${url}?transport=udp`, `${url}?transport=tcp`]
+      : [url],
+  )
+}
+
+export function buildManualTurn(url?: string, username?: string, credential?: string): RTCIceServer[] {
+  if (!url || !username || !credential) return []
+  const urls = expandTurnUrls(url)
+  return urls.length ? [{ urls, username, credential }] : []
+}
+
 export const turnEndpoint: string | undefined = emulator || desktop ? undefined : env.VITE_TURN_ENDPOINT
+export const manualTurn: RTCIceServer[] = emulator
+  ? []
+  : turn.every(Boolean)
+    ? buildManualTurn(turn[0], turn[1], turn[2])
+    : !turn.some(Boolean) && !turnEndpoint
+      ? buildManualTurn(defaultTurn[0], defaultTurn[1], defaultTurn[2])
+      : []
 
 export function setupError() {
   if (!firebaseConfig.apiKey || !firebaseConfig.projectId || !firebaseConfig.databaseURL) {
@@ -36,7 +59,7 @@ export function setupError() {
   if (turnEndpoint && !/^https:\/\//.test(turnEndpoint)) {
     return 'The TURN credential endpoint must use HTTPS.'
   }
-  if (manualTurn.length && !/^turns?:/.test(turn[0])) {
+  if (turn.every(Boolean) && !expandTurnUrls(turn[0]).every(url => /^turns?:/.test(url))) {
     return 'The manual TURN URL must begin with turn: or turns:.'
   }
   return undefined

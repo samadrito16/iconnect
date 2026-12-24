@@ -3,20 +3,20 @@ import { expect, test, type Browser, type BrowserContext, type Page } from '@pla
 const contexts: BrowserContext[] = []
 test.afterEach(async () => { await Promise.all(contexts.splice(0).map(context => context.close())) })
 
-async function guest(browser: Browser, name: string, url: string, preview = false) {
+async function guest(browser: Browser, name: string, url: string, preview = false, screenSize = { width: 1280, height: 720 }) {
   const context = await browser.newContext({ permissions: ['camera', 'microphone'] })
   contexts.push(context)
   const page = await context.newPage()
-  await page.addInitScript(() => {
+  await page.addInitScript(({ width, height }) => {
     navigator.mediaDevices.getDisplayMedia = async () => {
       const canvas = document.createElement('canvas')
-      canvas.width = 1280
-      canvas.height = 720
+      canvas.width = width
+      canvas.height = height
       const ctx = canvas.getContext('2d')!
       let frame = 0
       const draw = () => {
         ctx.fillStyle = '#203749'
-        ctx.fillRect(0, 0, 1280, 720)
+        ctx.fillRect(0, 0, width, height)
         ctx.fillStyle = '#fff'
         ctx.font = '36px monospace'
         ctx.fillText('Shared code sample ' + frame++, 48, 80)
@@ -30,7 +30,7 @@ async function guest(browser: Browser, name: string, url: string, preview = fals
       Object.assign(window, { testShare: stream.getVideoTracks()[0] })
       return stream
     }
-  })
+  }, screenSize)
   await page.goto(url)
   await page.getByLabel('Display name').fill(name)
   if (preview) {
@@ -115,6 +115,7 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   const sharedScreen = late.getByRole('region', { name: 'Shared screen' })
   const participantGrid = late.getByRole('region', { name: 'Participants' })
   expect((await sharedScreen.boundingBox())!.y).toBeLessThan((await participantGrid.boundingBox())!.y)
+  await expect(late.getByRole('navigation', { name: 'Call controls' })).toBeInViewport({ ratio: 1 })
   const sharedVideo = sharedScreen.locator('video[aria-label="Shared screen video"]')
   const fullscreenButton = sharedScreen.getByRole('button', { name: 'Fullscreen shared screen' })
   const inlineHeight = (await sharedVideo.boundingBox())!.height
@@ -149,6 +150,34 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   await hasFrames(late, 'Shared screen video')
   await viewer.getByRole('button', { name: 'Stop sharing' }).click()
   await expect(late.getByRole('region', { name: 'Shared screen' })).toHaveCount(0)
+})
+
+test('a 1440p share uses the desktop viewport while leaving the controls fully visible', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!, false, { width: 2560, height: 1440 })
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await viewer.setViewportSize({ width: 1440, height: 800 })
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  const video = viewer.locator('video[aria-label="Shared screen video"]')
+  await expect(video).toHaveJSProperty('videoWidth', 2560, { timeout: 12_000 })
+  await expect(video).toHaveJSProperty('videoHeight', 1440)
+  const displayed = await video.evaluate(element => {
+    const { width, height } = element.getBoundingClientRect()
+    const video = element as HTMLVideoElement
+    const scale = Math.min(width / video.videoWidth, height / video.videoHeight)
+    return { width: video.videoWidth * scale, height: video.videoHeight * scale, fit: getComputedStyle(video).objectFit }
+  })
+  expect(displayed.fit).toBe('contain')
+  expect(displayed.width).toBeGreaterThanOrEqual(1000)
+  expect(displayed.height).toBeGreaterThanOrEqual(562.5)
+  await expect(viewer.getByRole('navigation', { name: 'Call controls' })).toBeInViewport({ ratio: 1 })
+  expect(await viewer.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(800)
+
+  await viewer.setViewportSize({ width: 700, height: 360 })
+  await expect(viewer.getByRole('navigation', { name: 'Call controls' })).toBeInViewport({ ratio: 1 })
+  await expect(video).toBeInViewport({ ratio: 1 })
+  expect((await video.boundingBox())!.height).toBeGreaterThan(100)
 })
 
 test('the opt-in overlay updates with live camera and screen stats', async ({ browser, baseURL }) => {
@@ -235,16 +264,28 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
   expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
 })
 
-test('screen audio requests unprocessed stereo and negotiates 128 kbps Opus', async ({ browser, baseURL }) => {
-  const presenter = await guest(browser, 'Alex', baseURL!, true)
+test('screen audio negotiates 128 kbps Opus and preserves distinct playback channels', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
   await presenter.evaluate(() => {
     const capture = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices)
     navigator.mediaDevices.getDisplayMedia = async options => {
       const stream = await capture(options)
       const audio = new AudioContext()
+      const input = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      })
+      const source = audio.createMediaStreamSource(input)
+      const merger = audio.createChannelMerger(2)
+      const gains = [audio.createGain(), audio.createGain()]
+      gains.forEach((gain, channel) => {
+        gain.gain.value = channel === 0 ? 1 : 0
+        source.connect(gain).connect(merger, 0, channel)
+      })
       const stereo = audio.createMediaStreamDestination()
+      merger.connect(stereo)
+      await audio.resume()
       stream.addTrack(stereo.stream.getAudioTracks()[0])
-      Object.assign(window, { screenAudioOptions: options?.audio })
+      Object.assign(window, { screenAudioOptions: options?.audio, screenAudioGains: gains })
       return stream
     }
     const setParameters = RTCRtpSender.prototype.setParameters
@@ -273,6 +314,125 @@ test('screen audio requests unprocessed stereo and negotiates 128 kbps Opus', as
     bitrate: 128_000,
     opus: expect.arrayContaining(['stereo=1', 'maxaveragebitrate=128000']),
   })
+
+  const playback = viewer.getByRole('region', { name: 'Shared screen' }).locator('audio')
+  await expect.poll(() => playback.evaluate(element => (element as HTMLAudioElement).srcObject instanceof MediaStream)).toBe(true)
+  await playback.evaluate(async element => {
+    const audio = new AudioContext()
+    const source = audio.createMediaStreamSource((element as HTMLAudioElement).srcObject as MediaStream)
+    const splitter = source.connect(audio.createChannelSplitter(2))
+    const analyzers = [audio.createAnalyser(), audio.createAnalyser()]
+    analyzers.forEach((analyzer, channel) => splitter.connect(analyzer, channel))
+    Object.assign(window, { screenAudioAnalyzers: analyzers })
+    await audio.resume()
+  })
+  const activeScreenAudioChannel = () => viewer.evaluate(() => {
+    const { screenAudioAnalyzers = [] } = window as Window & { screenAudioAnalyzers?: AnalyserNode[] }
+    const [left, right] = screenAudioAnalyzers.map(analyzer => {
+      const samples = new Float32Array(analyzer.fftSize)
+      analyzer.getFloatTimeDomainData(samples)
+      return samples.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0)
+    })
+    if (left > 0.005 && left > right * 4) return 'left'
+    if (right > 0.005 && right > left * 4) return 'right'
+    return 'neither channel is isolated'
+  })
+  const audioPoll = { timeout: 8_000, intervals: [100, 150, 200] }
+  await expect.poll(activeScreenAudioChannel, audioPoll).toBe('left')
+  await presenter.evaluate(() => {
+    const { screenAudioGains } = window as Window & { screenAudioGains?: GainNode[] }
+    screenAudioGains![0].gain.value = 0
+    screenAudioGains![1].gain.value = 1
+  })
+  await expect.poll(activeScreenAudioChannel, audioPoll).toBe('right')
+})
+
+test('a muted shared screen retries with backoff and wakes on browser online', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await viewer.evaluate(() => {
+    const recovery = { restarts: 0, delays: [] as number[], muted: false }
+    Object.assign(window, { recovery })
+    const restart = RTCPeerConnection.prototype.restartIce
+    RTCPeerConnection.prototype.restartIce = function () {
+      recovery.restarts += 1
+      if (recovery.restarts >= 4) restart.call(this)
+    }
+    const setTimeout = window.setTimeout.bind(window)
+    Object.assign(window, {
+      setTimeout(handler: TimerHandler, delay?: number, ...args: unknown[]) {
+        if (recovery.muted && (delay === 8000 || delay === 16000 || delay === 30000)) {
+          recovery.delays.push(delay)
+          return setTimeout(handler, delay === 30000 ? delay : delay / 20, ...args)
+        }
+        return setTimeout(handler, delay, ...args)
+      },
+    })
+  })
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  const screen = viewer.getByRole('region', { name: 'Shared screen' })
+  await screen.locator('video').evaluate(element => {
+    const { recovery } = window as Window & { recovery?: { muted: boolean } }
+    const stream = (element as HTMLVideoElement).srcObject as MediaStream
+    Object.defineProperty(stream.getVideoTracks()[0], 'muted', { get: () => recovery?.muted })
+    recovery!.muted = true
+  })
+  const reconnecting = screen.getByRole('status').filter({ hasText: 'Reconnecting to the shared screen' })
+  await expect(reconnecting).toBeVisible({ timeout: 12_000 })
+  const readRecovery = () => viewer.evaluate(() => (window as Window & {
+    recovery?: { restarts: number; delays: number[] }
+  }).recovery)
+  await expect.poll(readRecovery).toMatchObject({ restarts: 3, delays: [8000, 16000, 30000] })
+  await viewer.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect.poll(readRecovery).toMatchObject({ restarts: 4 })
+  await viewer.evaluate(() => {
+    const { recovery } = window as Window & { recovery?: { muted: boolean } }
+    recovery!.muted = false
+  })
+  await expect(reconnecting).toHaveCount(0)
+  const playbackFrames = () => screen.locator('video').evaluate(element =>
+    (element as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames)
+  const frames = await playbackFrames()
+  await expect.poll(playbackFrames).toBeGreaterThan(frames)
+})
+
+test('a presenter rejoins on browser online and resumes the original screen capture', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  await presenter.evaluate(() => {
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function (data) {
+      if (new URL(this.url).port === '9000') Object.assign(window, { signalingSocket: this })
+      send.call(this, data)
+    }
+  })
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  const trackId = await presenter.evaluate(() => (window as Window & { testShare?: MediaStreamTrack }).testShare?.id)
+  await presenter.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    const { signalingSocket } = window as Window & { signalingSocket?: WebSocket }
+    signalingSocket!.close()
+  })
+  await expect(presenter.getByText('Reconnecting', { exact: true })).toBeVisible()
+  await expect(presenter.getByRole('button', { name: 'Stop sharing' })).toBeEnabled()
+  await expect(viewer.getByRole('region', { name: 'Shared screen' })).toHaveCount(0)
+  await presenter.evaluate(() => {
+    Reflect.deleteProperty(navigator, 'onLine')
+    window.dispatchEvent(new Event('online'))
+  })
+  await expect(presenter.getByText('Live room', { exact: true })).toBeVisible()
+  await hasFrames(viewer, 'Shared screen video')
+  const resumedTrack = await presenter.locator('video[aria-label="Shared screen video"]').evaluate(element => {
+    const [track] = ((element as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()
+    return { id: track.id, readyState: track.readyState }
+  })
+  expect(resumedTrack).toEqual({ id: trackId, readyState: 'live' })
 })
 
 test('four seats survive concurrent joins and a tab closure opens a seat', async ({ browser, baseURL }) => {

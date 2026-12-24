@@ -18,8 +18,11 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
   const remoteMembers = members.filter(member => member.uid !== uid)
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
   const presenterName = members.find(member => member.uid === presenter?.uid)?.name
-  const screenVideo = view.screen?.getVideoTracks()[0] ?? (presenter ? peers[presenter.uid]?.tracks.screen : undefined)
-  const screenAudio = presenter && presenter.uid !== uid ? peers[presenter.uid]?.tracks.screenAudio : undefined
+  const presenterPeer = presenter && presenter.uid !== uid ? peers[presenter.uid] : undefined
+  const screenVideo = view.screen?.getVideoTracks()[0] ?? presenterPeer?.tracks.screen
+  const screenAudio = presenterPeer?.tracks.screenAudio
+  const screenReconnecting = stage === 'Reconnecting' || presenterPeer?.status === 'Reconnecting' ||
+    presenterPeer?.status === 'Unavailable'
   const video = local.getVideoTracks().find(track => track.enabled && track.readyState === 'live')
   const audio = local.getAudioTracks().find(track => track.enabled && track.readyState === 'live')
   const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia)
@@ -44,7 +47,7 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
     }
   }
 
-  return <main className="call">
+  return <main className={`call${hasScreen ? ' screen-share' : ''}`}>
     <header className="room-heading">
       <div>
         <h1>Call room</h1>
@@ -60,8 +63,10 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
     {notice && <div className="call-notice" role="status">{notice}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
     {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
     <div className={`call-stage${hasScreen ? ' presenting' : ''}`}>
-      {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio} />}
-      <section className={`call-grid${members.length <= 1 ? ' solo' : ''}`} aria-label="Participants">
+      {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
+        reconnecting={screenReconnecting} />}
+      <section className={`call-grid${members.length <= 1 ? ' solo' : ''}`} aria-label="Participants"
+        tabIndex={hasScreen ? 0 : undefined}>
         <CameraTile name={name} track={video} mic={Boolean(audio)} local />
         {remoteMembers.map(member => {
           const peer = peers[member.uid]
@@ -83,7 +88,8 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
         accessibleLabel={video ? 'Turn camera off' : 'Turn camera on'} tone={video ? 'neutral' : 'off'}
         disabled={!ready} onClick={() => void session.toggle('video')} />
       <CallControl icon={view.screen ? 'stop-share' : 'share'} label={view.screen ? 'Stop sharing' : 'Share screen'}
-        tone={view.screen ? 'sharing' : 'neutral'} disabled={!ready || !canShare || view.sharing || Boolean(presenter && presenter.uid !== uid)}
+        tone={view.screen ? 'sharing' : 'neutral'}
+        disabled={view.sharing || (!view.screen && (!ready || !canShare || Boolean(presenter && presenter.uid !== uid)))}
         onClick={() => view.screen ? void session.stopSharing() : void session.share()} />
       <CallControl icon="leave" label="Leave" tone="leave" onClick={leave} />
     </nav>
