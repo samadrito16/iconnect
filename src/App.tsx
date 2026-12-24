@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Video } from 'lucide-react'
 import { Lobby } from './screens/Lobby'
 import { CallRoom } from './screens/CallRoom'
 import { setupError } from './config'
@@ -49,15 +48,18 @@ export default function App() {
     setCall(undefined)
   }
 
-  return <>
+  return <div className="app-backdrop">
+    <div className={`app-window${call ? ' in-call' : ''}`}>
     <header className="site-header">
-      <div className="site-header-inner">
-        <span className="brand"><span className="brand-icon"><Video size={18} strokeWidth={1.8} aria-hidden="true" /></span>iConnect</span>
+      <div className="brand" aria-label="iConnect video rooms">
+        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect.svg`} alt="" width="37" height="37" />
+        <span>iConnect</span><span className="brand-divider" aria-hidden="true" /><span className="brand-context">Video rooms</span>
       </div>
     </header>
     {call ? <CallRoom {...call} view={view} leave={leave} /> : <>
       {room && !validRoom(room) && <p className="invalid-room" role="alert">This invite link is invalid. Paste a valid link or create a room.</p>}
       <Lobby room={validRoom(room) ? room : undefined} error={setupError()} join={join} />
     </>}
-  </>
+    </div>
+  </div>
 }

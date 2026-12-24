@@ -4,7 +4,7 @@ Use the HTTPS app with an isolated Firebase project and the deployed rules. Test
 
 - [ ] Join from desktop Chrome or Edge and a second desktop browser. Confirm audio and moving video in each direction.
 - [ ] Join from iOS Safari and Android Chrome on Wi-Fi. Rotate each phone. Check speaker playback, the mute and camera controls, and the shared screen view.
-- [ ] Join from a phone on cellular while the laptop is on Wi-Fi. Check Direct or Relay in Stats. Switch networks during the call and check peer recovery.
+- [ ] Join from a phone on cellular while the laptop is on Wi-Fi. Switch networks during the call and check peer recovery.
 - [ ] Use a native desktop picker to share a code sample with the webcam visible. Test a tab with shared audio and a window without it.
 - [ ] Stop sharing from the browser toolbar. Check that screen audio stops and another person can present.
 - [ ] Join a fourth participant during screen sharing and verify that the next join is rejected. Close a participant's tab and retry.

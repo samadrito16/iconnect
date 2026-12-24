@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, Camera, Link2, Mic, MicOff, VideoOff } from 'lucide-react'
+import { ArrowRight, Link2, Mic, MicOff, VideoOff } from 'lucide-react'
 import { cameraConstraints, captureInput, deviceError, micConstraints, stopTracks } from '../media/devices'
 import { newRoom, validRoom } from '../room'
 import { VideoFeed } from '../components/Media'
+import { DevicePicker } from '../components/DevicePicker'
 
 export function Lobby({ room, error, join }: {
   room?: string; error?: string; join: (id: string, name: string, stream: MediaStream) => void
@@ -11,6 +12,8 @@ export function Lobby({ room, error, join }: {
   const [url, setUrl] = useState('')
   const [stream, setStream] = useState<MediaStream>()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
+  const [selectedVideo, setSelectedVideo] = useState<string>()
+  const [selectedAudio, setSelectedAudio] = useState<string>()
   const [inputError, setInputError] = useState('')
   const [busy, setBusy] = useState(false)
   const capture = useRef<MediaStream | undefined>(undefined)
@@ -40,14 +43,15 @@ export function Lobby({ room, error, join }: {
       if (kind) return Promise.allSettled([captureInput(kind, deviceId)])
       try {
         const both = await navigator.mediaDevices.getUserMedia({
-          video: cameraConstraints, audio: micConstraints,
+          video: { ...cameraConstraints, ...(selectedVideo ? { deviceId: { exact: selectedVideo } } : {}) },
+          audio: { ...micConstraints, ...(selectedAudio ? { deviceId: { exact: selectedAudio } } : {}) },
         })
         return [{ status: 'fulfilled' as const, value: both }]
       } catch {
         const separate: PromiseSettledResult<MediaStream>[] = []
         for (const input of kinds) {
           if (closed.current) break
-          separate.push(...await Promise.allSettled([captureInput(input)]))
+          separate.push(...await Promise.allSettled([captureInput(input, input === 'video' ? selectedVideo : selectedAudio)]))
         }
         return separate
       }
@@ -62,6 +66,8 @@ export function Lobby({ room, error, join }: {
     previous.filter(track => !keep.includes(track)).forEach(track => track.stop())
     capture.current = new MediaStream([...keep, ...acquired])
     setStream(capture.current)
+    if (kind === 'video' && acquired.some(track => track.kind === 'video')) setSelectedVideo(deviceId)
+    if (kind === 'audio' && acquired.some(track => track.kind === 'audio')) setSelectedAudio(deviceId)
     const failed = results.find(result => result.status === 'rejected')
     if (failed?.status === 'rejected') setInputError(deviceError(failed.reason))
     setDevices(await navigator.mediaDevices.enumerateDevices().catch(() => []))
@@ -87,37 +93,20 @@ export function Lobby({ room, error, join }: {
   const video = stream?.getVideoTracks()[0]
   const audio = stream?.getAudioTracks()[0]
   return <main className="lobby">
-    <header className="intro">
-      <h1>{room ? 'Join a video room' : 'Start a video call'}</h1>
-      <p>{room ? 'You’ve been invited to a private room.' : 'Private video calls for up to four people.'}</p>
-    </header>
     <div className="lobby-grid">
-      <form className="join-panel" onSubmit={submit}>
-        <h2>Before you join</h2>
-        <label>Display name<input value={name} onChange={event => setName(event.target.value)} placeholder="Guest" maxLength={40} autoComplete="off" /></label>
-        <DevicePicker label="Camera" kind="videoinput" devices={devices} selected={video?.getSettings().deviceId} disabled={!supported || busy} pick={id => void preview('video', id)} />
-        <DevicePicker label="Microphone" kind="audioinput" devices={devices} selected={audio?.getSettings().deviceId} disabled={!supported || busy} pick={id => void preview('audio', id)} />
-        {!room && <label className="invite-field">
-          <span className="field-title">Invite link <span className="optional">Optional</span></span>
-          <span className="input-icon"><Link2 size={16} aria-hidden="true" /><input value={url} onChange={event => { setUrl(event.target.value); setInputError('') }} placeholder="Paste a link to join" autoComplete="off" /></span>
-        </label>}
-        {(error || inputError || !supported) && <p className="notice" role="alert">{inputError || error || 'Open the app over HTTPS or localhost to use your devices.'}</p>}
-        <button className="button primary join-button" disabled={Boolean(error) || busy || !supported}>
-          {room || url.trim() ? 'Join room' : 'Create room'} <ArrowRight size={17} aria-hidden="true" />
-        </button>
-      </form>
       <section className="preview-panel" aria-labelledby="preview-title">
-        <div className="preview-head"><h2 id="preview-title">Your preview</h2></div>
+        <div className="preview-head"><h2 id="preview-title">Camera preview</h2>
+          <span className={video ? 'preview-status active' : 'preview-status'}>{video ? 'Camera on' : 'Camera off'}</span>
+        </div>
         <div className="preview-frame">
           {video ? <VideoFeed track={video} label="Your camera preview" mirror /> :
             <div className="preview-empty">
-              <VideoOff size={28} strokeWidth={1.4} aria-hidden="true" />
-              <span>Camera off</span>
+              <span className="preview-glyph"><VideoOff size={25} strokeWidth={1.7} aria-hidden="true" /></span>
+              <span>Camera is off</span>
             </div>}
         </div>
         <div className="preview-foot">
           <div className="device-state" aria-live="polite">
-            {video && <span><Camera size={15} aria-hidden="true" /> Camera on</span>}
             <span>{audio ? <Mic size={15} aria-hidden="true" /> : <MicOff size={15} aria-hidden="true" />}
               {audio ? 'Mic on' : 'Mic off'}
             </span>
@@ -127,23 +116,23 @@ export function Lobby({ room, error, join }: {
           </button>
         </div>
       </section>
+      <form className="join-panel" onSubmit={submit}>
+        <header className="intro">
+          <h1>{room ? 'Join room' : 'Set up your call'}</h1>
+          <p>{room ? 'Check your devices before joining.' : 'Create a room or join with an invite.'}</p>
+        </header>
+        <label>Display name<input value={name} onChange={event => setName(event.target.value)} placeholder="Guest" maxLength={40} autoComplete="off" /></label>
+        <DevicePicker label="Camera" kind="videoinput" devices={devices} selected={selectedVideo} hasAccess={Boolean(video)} disabled={!supported || busy} pick={id => void preview('video', id)} />
+        <DevicePicker label="Microphone" kind="audioinput" devices={devices} selected={selectedAudio} hasAccess={Boolean(audio)} disabled={!supported || busy} pick={id => void preview('audio', id)} />
+        {!room && <label className="invite-field">
+          <span className="field-title">Invite link <span className="optional">Optional</span></span>
+          <span className="input-icon"><Link2 size={16} aria-hidden="true" /><input value={url} onChange={event => { setUrl(event.target.value); setInputError('') }} placeholder="Paste a link to join" autoComplete="off" /></span>
+        </label>}
+        {(error || inputError || !supported) && <p className="notice" role="alert">{inputError || error || 'Open the app over HTTPS or localhost to use your devices.'}</p>}
+        <button className="button primary join-button" disabled={Boolean(error) || busy || !supported}>
+          {room || url.trim() ? 'Join room' : 'Create room'} <ArrowRight size={17} aria-hidden="true" />
+        </button>
+      </form>
     </div>
   </main>
-}
-
-function DevicePicker({ kind, label, devices, selected, disabled, pick }: {
-  kind: MediaDeviceKind; label: string; devices: MediaDeviceInfo[]; selected?: string
-  disabled: boolean; pick: (id?: string) => void
-}) {
-  const choices = devices.filter(device => device.kind === kind && device.deviceId && device.deviceId !== 'default')
-  return <label>{label}<span className="input-icon">
-    {kind === 'videoinput' ? <Camera size={16} /> : <Mic size={16} />}
-    <select disabled={disabled} value={choices.some(choice => choice.deviceId === selected) ? selected : ''}
-      onChange={event => pick(event.target.value || undefined)}>
-      <option value="">System default</option>
-      {choices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>
-        {device.label || `${label} ${index + 1}`}
-      </option>)}
-    </select>
-  </span></label>
 }

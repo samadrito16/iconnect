@@ -2,6 +2,10 @@
 
 iConnect is a browser-based room for up to four people. Share an invite link, join with a camera and microphone, and present one screen while everyone's cameras remain available. Firebase exchanges signaling data. Browsers send media over WebRTC in a full mesh. The app has no recording feature.
 
+## Appearance
+
+The interface uses a light, translucent glass style on macOS and Windows in browsers that support backdrop blur. Browsers without blur support, and browsers that expose a reduced transparency preference, use an opaque surface automatically. The effect is drawn with web styles and does not require a native desktop app.
+
 ## Run locally
 
 Use Node.js 22.12+ with npm. For the Firebase emulators, install JDK 25+ and point your shell's Java installation at it. Node 22 or 24 is recommended for Firebase CLI compatibility.
@@ -65,7 +69,6 @@ For a short local test, use `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TUR
 
 - Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
 - Select **Share screen** to pick a tab, window, or display. Your camera stays separate. Shared audio depends on the selected source and browser. Phones can watch the screen and may lack the browser capability to present.
-- Open **Stats** for actual sent and received dimensions, FPS, bitrate, round-trip time and direct or relay connectivity. A dash means the browser has no reading.
 - The app requests 1080p at 30 FPS and caps each video sender at 3.5 Mbps where supported. Four participants can require up to 21 Mbps of presenter upload before audio and overhead. Browsers and hardware determine the delivered resolution. The app reduces frame rate first when possible and recovers quality as conditions improve.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
@@ -77,10 +80,10 @@ For a short local test, use `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TUR
 | Room full | Wait for a free seat or create another room. An abrupt disconnect can take time to detect. |
 | The phone cannot connect to a specific peer | Retry that peer. Test another Wi-Fi network or configure the optional TURN endpoint for restricted networks. |
 | No camera or mic | Open the app over HTTPS and check site permissions. Use the lobby to pick a different device. |
-| Camera is blurry | Check transmitted and received stats and available upload bandwidth. Small rooms and reliable uplinks reduce pressure on the device. |
+| Camera is blurry | Check available upload bandwidth and camera settings. Small rooms and reliable uplinks reduce pressure on the device. |
 | Share button unavailable | Wait for the presenter to finish or open the room in a desktop browser with display capture support. |
 | No shared audio | Select a source with browser audio support and enable the audio option in the picker when available. |
-| TURN unavailable | Check the Worker origin, Firebase project, database URL and key configuration. When issued credentials work, Stats reports Relay on a relayed route. |
+| TURN unavailable | Check the Worker origin, Firebase project, database URL and key configuration. |
 
 ## Verification
 

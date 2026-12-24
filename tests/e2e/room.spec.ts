@@ -51,6 +51,32 @@ function hasFrames(page: Page, label: string) {
   ), { timeout: 12_000 }).toBe(true)
 }
 
+test('device menus support keyboard and pointer selection', async ({ browser, baseURL }) => {
+  const page = await guest(browser, 'Alex', baseURL!, true)
+  await expect(page.getByRole('button', { name: 'Appearance' })).toHaveCount(0)
+  const camera = page.getByRole('combobox', { name: 'Camera' })
+  await camera.focus()
+  await page.keyboard.press('ArrowDown')
+  const cameraOption = page.getByRole('listbox', { name: 'Camera' }).getByRole('option').last()
+  const cameraName = await cameraOption.innerText()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await expect(camera).toBeEnabled()
+  await expect(camera).toContainText(cameraName)
+
+  const microphone = page.getByRole('combobox', { name: 'Microphone' })
+  await microphone.click()
+  const micOption = page.getByRole('listbox', { name: 'Microphone' }).getByRole('option').last()
+  const micName = await micOption.innerText()
+  await micOption.click()
+  await expect(microphone).toBeEnabled()
+  await expect(microphone).toContainText(micName)
+  await microphone.click()
+  await expect(page.getByRole('listbox', { name: 'Microphone' }).getByRole('option', { selected: true })).toContainText(micName)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('listbox', { name: 'Microphone' })).toHaveCount(0)
+})
+
 test('cameras and screen coexist through a late join, competing shares, and native stop', async ({ browser, baseURL }) => {
   const alex = await guest(browser, 'Alex', baseURL!, true)
   await alex.emulateMedia({ colorScheme: 'dark' })
@@ -64,16 +90,18 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   await expect(bryn.getByRole('article', { name: 'Alex' }).getByLabel('Microphone muted')).toBeVisible()
   await alex.getByRole('button', { name: 'Unmute microphone' }).click()
   await expect(bryn.getByRole('article', { name: 'Alex' }).getByLabel('Microphone muted')).toHaveCount(0)
-  await alex.getByRole('button', { name: 'Stats', exact: true }).click()
-  await expect(alex.getByRole('region', { name: 'Connection statistics' }).getByText(/Direct · RTT/)).toBeVisible()
-  await alex.getByRole('button', { name: 'Close stats' }).click()
-  await Promise.all([alex, bryn].map(page => page.getByRole('button', { name: 'Share screen', exact: true }).click()))
+  await expect(alex.getByRole('button', { name: 'Stats', exact: true })).toHaveCount(0)
+  const shareButtons = [alex, bryn].map(page => page.getByRole('button', { name: 'Share screen', exact: true }))
+  const shareAttempts = await Promise.allSettled(shareButtons.map(button => button.click({ timeout: 2000 })))
+  expect(shareAttempts.some(attempt => attempt.status === 'fulfilled')).toBe(true)
   await expect(alex.getByRole('region', { name: 'Shared screen' })).toBeVisible()
   await expect(bryn.getByRole('region', { name: 'Shared screen' })).toBeVisible()
   const presenters = await Promise.all([alex, bryn].map(page => page.getByRole('button', { name: 'Stop sharing' }).count()))
   expect(presenters[0] + presenters[1]).toBe(1)
   const presenter = presenters[0] ? alex : bryn
   const viewer = presenters[0] ? bryn : alex
+  // The winner may claim the room before the other click is delivered.
+  await expect(viewer.getByRole('button', { name: 'Share screen', exact: true })).toBeDisabled()
   const presenterName = presenters[0] ? 'Alex' : 'Bryn'
   await hasFrames(viewer, 'Shared screen video')
   await hasFrames(viewer, `${presenterName} camera`)
