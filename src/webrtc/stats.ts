@@ -6,7 +6,7 @@ export type VideoStat = {
   limitation?: 'cpu' | 'bandwidth' | 'other'
   capture?: { width?: number; height?: number; fps?: number }
   sendSettings?: {
-    width?: number; height?: number; fps?: number; maxFps?: number; maxMbps?: number; degradationPreference?: string
+    width?: number; height?: number; fps?: number; maxFps?: number; maxMbps?: number; scale?: number; degradationPreference?: string
   }
   packetLossPercent?: number
   framesDropped?: number

@@ -4,7 +4,7 @@ import { withStun } from '../../src/webrtc/ice'
 import { decodeSignal } from '../../src/firebase/signals'
 import {
   applyTrackConstraints, cameraConstraintsFor, captureScreen, macbookScreenConstraints,
-  micConstraintsFor, screenConstraints, screenContentHint, standardScreenConstraints,
+  applyScreenContentHint, micConstraintsFor, screenConstraints, standardScreenConstraints,
 } from '../../src/media/devices'
 import { newRoom, validRoom } from '../../src/room'
 import {
@@ -14,7 +14,7 @@ import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, MAX_VIDEO_BITRATE,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  screenTargetFps, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
+  screenScale, screenTargetFps, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -95,22 +95,38 @@ describe('screen capture constraints', () => {
 })
 
 describe('sender quality tuning', () => {
-  it('keeps the selected screen target for both content priorities', async () => {
+  it('always preserves screen resolution and the selected frame-rate ceiling', async () => {
     const settings = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
-    expect(screenContentHint(settings)).toBe('text')
-    expect(screenContentHint({ ...settings, screenPriority: 'motion' })).toBe('motion')
+    const track = { contentHint: '' } as MediaStreamTrack
+    applyScreenContentHint(track)
+    expect(track.contentHint).toBe('text')
     expect(screenTargetFps(settings)).toBe(60)
     expect(screenTargetFps({ ...settings, screenFps: 30 })).toBe(30)
-    for (const screenPriority of ['text', 'motion'] as const) {
-      const applied: RTCRtpSendParameters[] = []
-      const sender = {
-        getParameters: () => ({ encodings: [{}] }),
-        setParameters: async (params: RTCRtpSendParameters) => { applied.push(structuredClone(params)) },
-      } as unknown as RTCRtpSender
-      await tuneSender(sender, 'screen', false, { ...settings, screenPriority })
-      expect(applied[0].encodings[0].maxFramerate).toBe(60)
-      expect(applied[0].degradationPreference).toBe(screenPriority === 'text' ? 'maintain-resolution' : 'maintain-framerate')
-    }
+    const applied: RTCRtpSendParameters[] = []
+    const sender = {
+      getParameters: () => ({ encodings: [{}] }),
+      setParameters: async (params: RTCRtpSendParameters) => { applied.push(structuredClone(params)) },
+    } as unknown as RTCRtpSender
+    await tuneSender(sender, 'screen', false, settings)
+    expect(applied[0].encodings[0].maxFramerate).toBe(60)
+    expect(applied[0].degradationPreference).toBe('maintain-resolution')
+  })
+
+  it('scales fixed screen targets without stretching or upscaling', async () => {
+    const track = { getSettings: () => ({ width: 2560, height: 1664 }) } as MediaStreamTrack
+    expect(screenScale(track, '1080p')).toBeCloseTo(1664 / 1080)
+    expect(screenScale(track, 'native')).toBe(1)
+    expect(screenScale({ getSettings: () => ({ width: 1080, height: 1920 }) } as MediaStreamTrack, '1080p')).toBe(1)
+    let params: RTCRtpSendParameters = { encodings: [{}], transactionId: '1', codecs: [], headerExtensions: [], rtcp: {} }
+    const sender = {
+      track, getParameters: () => structuredClone(params),
+      setParameters: async (value: RTCRtpSendParameters) => { params = structuredClone(value) },
+    } as unknown as RTCRtpSender
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: '1080p' })
+    expect(params.encodings[0].scaleResolutionDownBy).toBeCloseTo(1664 / 1080)
+    expect(params.degradationPreference).toBe('maintain-resolution')
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: 'native' })
+    expect(params.encodings[0].scaleResolutionDownBy).toBe(1)
   })
 
   it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
@@ -185,8 +201,6 @@ describe('sender quality tuning', () => {
     await tuneSender(screenSender, 'screen', true)
     expect(screenParams.encodings[0]).toEqual({ maxBitrate: 20_000_000, maxFramerate: 60 })
     expect(screenParams.degradationPreference).toBe('maintain-resolution')
-    await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenPriority: 'motion' })
-    expect(screenParams.degradationPreference).toBe('maintain-framerate')
     await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenFps: 30 })
     expect(screenParams.encodings[0].maxFramerate).toBe(30)
     expect(screenParams.degradationPreference).toBe('maintain-resolution')
@@ -235,6 +249,7 @@ describe('call settings and live constraints', () => {
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS)
     expect(sanitizeSettings({
       screenResolution: '4k',
+      screenPriority: 'motion',
       screenFps: 60,
       screenBitrate: 15_000_000,
       cameraResolution: 'invalid',
@@ -290,7 +305,7 @@ describe('call settings and live constraints', () => {
       echoCancellation: false, noiseSuppression: true, autoGainControl: false,
     })
     expect(screenConstraints({ platform: 'MacIntel', width: 1512, height: 982 }, settings)).toEqual({
-      width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 60, max: 60 },
+      frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
     })
     expect(screenConstraints({}, { ...settings, screenResolution: 'native' })).toEqual({
       frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
@@ -348,7 +363,6 @@ describe('call settings and live constraints', () => {
     expect(camParams.degradationPreference).toBe('balanced')
 
     expect(codecPreferenceFor('screen', 'auto')).toEqual(SCREEN_CODECS)
-    expect(codecPreferenceFor('screen', 'auto', 'motion')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('camera', 'auto')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('screen', 'H264')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('camera', 'AV1')[0]).toBe('video/AV1')

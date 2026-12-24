@@ -60,6 +60,7 @@ test('in-call settings keep focus while connection stats update', async ({ brows
 
   await first.getByRole('button', { name: 'Settings' }).click()
   const dialog = first.getByRole('dialog', { name: 'Call & media settings' })
+  await expect(dialog.getByLabel('Content priority')).toHaveCount(0)
   const fps = dialog.getByRole('group', { name: 'Screen sharing' }).getByLabel('Frame rate')
   await fps.focus()
   // Peer stats refresh every two seconds while the call is active.
@@ -71,6 +72,36 @@ test('in-call settings keep focus while connection stats update', async ({ brows
   await dialog.getByRole('button', { name: 'Done' }).click()
   await first.getByRole('button', { name: 'Settings' }).click()
   await expect(fps).toHaveValue('60')
+})
+
+test('fixed screen size scales a larger source without switching to motion mode', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!, false, { width: 2560, height: 1440 })
+  await presenter.evaluate(() => {
+    const peers = new Set<RTCPeerConnection>()
+    Object.assign(window, { screenSizePeers: peers })
+    const getStats = RTCPeerConnection.prototype.getStats
+    RTCPeerConnection.prototype.getStats = function (selector) {
+      peers.add(this)
+      return getStats.call(this, selector)
+    }
+  })
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Settings' }).click()
+  const dialog = presenter.getByRole('dialog', { name: 'Call & media settings' })
+  const screen = dialog.getByRole('group', { name: 'Screen sharing' })
+  await screen.getByLabel('Resolution').selectOption('1080p')
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  await expect.poll(() => presenter.evaluate(() => {
+    const peers = (window as Window & { screenSizePeers?: Set<RTCPeerConnection> }).screenSizePeers
+    const sender = [...peers ?? []].filter(peer => peer.connectionState !== 'closed')
+      .flatMap(peer => peer.getSenders()).find(item => item.track?.contentHint === 'text')
+    const params = sender?.getParameters()
+    return { scale: params?.encodings[0]?.scaleResolutionDownBy, preference: params?.degradationPreference }
+  }), { timeout: 15_000 }).toEqual({ scale: expect.closeTo(4 / 3, 2), preference: 'maintain-resolution' })
 })
 
 test('device menus support keyboard and pointer selection', async ({ browser, baseURL }) => {

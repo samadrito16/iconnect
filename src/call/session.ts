@@ -1,5 +1,5 @@
 import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
-import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
+import { applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
@@ -64,11 +64,6 @@ export class CallSession {
           this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
         }
       })
-    }
-    if (previous.screenPriority !== settings.screenPriority) {
-      for (const track of this.view.screen?.getVideoTracks() ?? []) {
-        applyScreenContentHint(track, settings)
-      }
     }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
   }

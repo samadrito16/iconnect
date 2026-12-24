@@ -6,7 +6,7 @@ import { withStun, type RelayCredentials } from './ice'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
-  preferVideoCodecs, presentingCameraScale, tuneSender,
+  preferVideoCodecs, presentingCameraScale, screenScale, tuneSender,
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
@@ -145,9 +145,10 @@ export class Peer {
         if (desired) {
           const transceiver = this.pc.addTransceiver(desired, { direction: 'sendrecv' })
           if (role === 'camera' || role === 'screen') {
-            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenPriority))
+            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))
           }
           this.senders.set(role, transceiver)
+          if (role === 'screen') await tuneSender(transceiver.sender, 'screen', this.presenting, this.settings)
         }
       }
     })
@@ -171,9 +172,8 @@ export class Peer {
 
   updateSettings(settings: CallSettings) {
     const previous = this.settings
-    const codecChanged = this.settings.videoCodec !== settings.videoCodec ||
-      (settings.videoCodec === 'auto' && this.settings.screenPriority !== settings.screenPriority)
-    const rateChanged = previous.screenFps !== settings.screenFps || previous.screenPriority !== settings.screenPriority
+    const codecChanged = this.settings.videoCodec !== settings.videoCodec
+    const rateChanged = previous.screenFps !== settings.screenFps || previous.screenResolution !== settings.screenResolution
     const senderChanged = previous.cameraBitrate !== settings.cameraBitrate ||
       previous.screenBitrate !== settings.screenBitrate || rateChanged ||
       previous.presentingCameraHeight !== settings.presentingCameraHeight || previous.audioQuality !== settings.audioQuality
@@ -449,7 +449,7 @@ export class Peer {
     let applied = false
     for (const role of ['camera', 'screen'] as const) {
       const transceiver = this.senders.get(role)
-      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenPriority))) {
+      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))) {
         applied = true
       }
     }
@@ -489,6 +489,12 @@ export class Peer {
 
     const screen = this.senders.get('screen')
     if (!screen?.sender.track?.enabled || screen.mid === null) return
+    const scale = screenScale(screen.sender.track, this.settings.screenResolution)
+    const encoding = screen.sender.getParameters().encodings?.[0]
+    if (encoding && Math.abs((encoding.scaleResolutionDownBy ?? 1) - scale) > 0.01) {
+      await tuneSender(screen.sender, 'screen', this.presenting, this.settings)
+      if (this.closed) return
+    }
     const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
     if (!report) return
     const step = nextScreenFallback(
@@ -546,6 +552,7 @@ export class Peer {
       return { ...video, role, ...(track && parameters ? { sendSettings: {
         width: track.width, height: track.height, fps: track.frameRate,
         maxFps: encoding?.maxFramerate, maxMbps: encoding?.maxBitrate === undefined ? undefined : encoding.maxBitrate / 1_000_000,
+        scale: encoding?.scaleResolutionDownBy,
         degradationPreference: parameters.degradationPreference,
       } } : {}) }
     }) }

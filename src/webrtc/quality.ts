@@ -1,6 +1,6 @@
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings,
-  type PresentingCameraHeight, type ScreenPriority, type VideoCodecPreference,
+  DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
+  type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 export const MAX_VIDEO_BITRATE = 10_000_000
@@ -14,12 +14,12 @@ export const SCREEN_CODECS = ['video/VP9', 'video/AV1', 'video/H264', 'video/VP8
 export const AV1_CODECS = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'] as const
 const HELPER_CODECS = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03'])
 
-export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference, priority: ScreenPriority = 'text') {
+export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference) {
   if (codec === 'H264') return CAMERA_CODECS
   if (codec === 'VP9') return SCREEN_CODECS
   if (codec === 'AV1') return AV1_CODECS
   if (role === 'camera') return CAMERA_CODECS
-  return priority === 'motion' ? CAMERA_CODECS : SCREEN_CODECS
+  return SCREEN_CODECS
 }
 
 export const screenTargetFps = (settings: CallSettings) => settings.screenFps === 'auto' ? 60 : settings.screenFps
@@ -82,6 +82,16 @@ export function presentingCameraScale(
   return Math.max(1, Math.min(settings.width, settings.height) / targetHeight)
 }
 
+export function screenScale(track: MediaStreamTrack | null | undefined, resolution: ScreenResolution) {
+  const target = screenTargetSize(resolution)
+  const source = track?.getSettings?.()
+  if (!target || !source?.width || !source.height) return 1
+  const portrait = source.height > source.width
+  const width = portrait ? target.height : target.width
+  const height = portrait ? target.width : target.height
+  return Math.max(1, source.width / width, source.height / height)
+}
+
 export async function tuneSender(
   sender: RTCRtpSender,
   role: 'camera' | 'screen' | 'mic',
@@ -104,11 +114,12 @@ export async function tuneSender(
     : throttledCamera && cap
       ? Math.min(settings.cameraBitrate, cap)
       : settings.cameraBitrate
+  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution) : 1
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
     if (role === 'screen') {
       encoding.maxFramerate = screenFps
-      if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
+      if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
     } else if (throttledCamera) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
       encoding.scaleResolutionDownBy = presentingCameraScale(sender.track, settings.presentingCameraHeight)
@@ -118,7 +129,7 @@ export async function tuneSender(
     }
   }
   parameters.degradationPreference = role === 'screen'
-    ? settings.screenPriority === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
+    ? 'maintain-resolution'
     : throttledCamera ? 'maintain-resolution' : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {
@@ -126,7 +137,10 @@ export async function tuneSender(
     const fallback = sender.getParameters()
     for (const encoding of fallback.encodings ?? []) {
       encoding.maxBitrate = maxBitrate
-      if (role === 'screen') encoding.maxFramerate = screenFps
+      if (role === 'screen') {
+        encoding.maxFramerate = screenFps
+        if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
+      }
     }
     if (!fallback.encodings?.length) return
     try { await sender.setParameters(fallback) }

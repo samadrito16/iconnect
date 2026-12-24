@@ -6,7 +6,7 @@ import { iceDiagnosticLines } from './iceDiagnostics'
 export function connectionReport(settings: CallSettings, peers: Array<PeerView | undefined>) {
   const lines = [
     'iConnect connection diagnostics',
-    `Screen settings: ${settings.screenResolution}, ${settings.screenFps === 'auto' ? '60 (auto)' : settings.screenFps} fps, ${settings.screenPriority}, max ${settings.screenBitrate / 1_000_000} Mbps, codec ${settings.videoCodec}`,
+    `Screen settings: ${settings.screenResolution}, ${settings.screenFps === 'auto' ? '60 (auto)' : settings.screenFps} fps, max ${settings.screenBitrate / 1_000_000} Mbps, codec ${settings.videoCodec}`,
   ]
   if (!peers.length) lines.push('No connected peers yet.')
   peers.forEach((peer, index) => {
@@ -32,6 +32,7 @@ export function connectionReport(settings: CallSettings, peers: Array<PeerView |
         const target = stream.sendSettings
         lines.push(`  Track settings: ${target.width && target.height ? `${target.width} x ${target.height}` : 'unavailable'}${target.fps === undefined ? '' : ` at ${target.fps} fps`}`)
         lines.push(`  Sender limits: ${target.maxFps ?? 'unavailable'} fps, ${target.maxMbps ?? 'unavailable'} Mbps, ${target.degradationPreference ?? 'unavailable'}`)
+        lines.push(`  Sender resolution scale: ${target.scale === undefined ? 'unavailable' : `${target.scale.toFixed(2)}×`}`)
       }
     }
   })

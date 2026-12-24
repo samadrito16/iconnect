@@ -35,6 +35,8 @@ export function StatsOverlay({ members, peers, retry, settings }: {
       const stats = peer?.stats
       const slowRelay = stats?.route === 'Relay' &&
         ((stats.rtt !== undefined && stats.rtt > 350) || (stats.availableMbps !== undefined && stats.availableMbps < 1))
+      const bandwidthLimitedScreen = stats?.video.some(video =>
+        video.direction === 'Sent' && video.role === 'screen' && video.limitation === 'bandwidth')
       return <section key={uid} className="stats-peer" aria-label={`Connection to ${name}`}>
         <h2>{name}</h2>
         <dl className="stats-metrics">
@@ -51,6 +53,9 @@ export function StatsOverlay({ members, peers, retry, settings }: {
           <p>The browser reports high relay latency or low available bandwidth. Try another network or retry the connection.</p>
           <button type="button" onClick={() => retry(uid)}>Retry connection</button>
         </div>}
+        {bandwidthLimitedScreen && <p className="stats-advice">
+          WebRTC reports a bandwidth limit for screen sharing. Preserving detail can reduce FPS. The bitrate setting is a ceiling.
+        </p>}
         {!stats?.video.length && <p>Waiting for video stats.</p>}
         {stats?.video.map(video => <div className="stats-stream" key={video.id}>
           <h3>{video.direction} {roleLabels[video.role ?? ''] ?? 'video'}</h3>
@@ -69,6 +74,7 @@ export function StatsOverlay({ members, peers, retry, settings }: {
             <div><dt>Codec</dt><dd>{video.codec?.replace(/^video\//i, '') ?? unavailable}</dd></div>
             {video.direction === 'Sent' && <div><dt>Encoder</dt><dd>{video.encoder || unavailable}</dd></div>}
             {video.sendSettings && <div><dt>Sender target</dt><dd>{video.sendSettings.maxFps ?? unavailable} fps · {video.sendSettings.maxMbps ?? unavailable} Mbps</dd></div>}
+            {video.sendSettings?.scale !== undefined && <div><dt>Resolution scale</dt><dd>{video.sendSettings.scale.toFixed(2)}×</dd></div>}
             {video.packetLossPercent !== undefined && <div><dt>Packet loss</dt><dd>{video.packetLossPercent.toFixed(1)}%</dd></div>}
             {video.framesDropped !== undefined && <div><dt>Dropped frames</dt><dd>{video.framesDropped}</dd></div>}
             {video.limitation && <div><dt>Limit</dt><dd>{video.limitation === 'cpu' ? 'CPU' : video.limitation === 'bandwidth' ? 'Bandwidth' : 'Other'}</dd></div>}

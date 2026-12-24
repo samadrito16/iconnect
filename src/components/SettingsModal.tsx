@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_SETTINGS, type AudioQuality, type CallSettings, type CameraResolution,
-  type FpsLimit, type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
+  type FpsLimit, type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 type Option<T extends string | number> = { value: T; label: string }
@@ -26,11 +26,6 @@ const fpsOptions: Option<FpsLimit>[] = [
 const screenFpsOptions: Option<FpsLimit>[] = [
   { value: 'auto', label: 'Auto (target 60 fps)' },
   ...fpsOptions.filter(option => option.value !== 'auto'),
-]
-
-const screenPriorityOptions: Option<ScreenPriority>[] = [
-  { value: 'text', label: 'Text clarity (Recommended)' },
-  { value: 'motion', label: 'Motion (May reduce detail)' },
 ]
 
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
@@ -68,7 +63,7 @@ const audioQualityOptions: Option<AudioQuality>[] = [
 ]
 
 const codecOptions: Option<VideoCodecPreference>[] = [
-  { value: 'auto', label: 'Auto (Based on content priority)' },
+  { value: 'auto', label: 'Auto' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
@@ -147,9 +142,6 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('screenResolution', value)} />
           <SelectRow label="Frame rate" value={settings.screenFps} options={screenFpsOptions} numeric
             onChange={value => set('screenFps', value)} />
-          <SelectRow label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
-            onChange={value => set('screenPriority', value)} />
-          <span className="setting-hint">Use Text clarity for readable documents. Motion can lower resolution.</span>
           <SelectRow label="Max bitrate" value={settings.screenBitrate} options={screenBitrateOptions} numeric
             onChange={value => set('screenBitrate', value)} />
         </fieldset>

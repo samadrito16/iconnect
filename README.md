@@ -81,7 +81,7 @@ For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.var
 
 - Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
 - Select **Share screen** to pick a tab, window, or display. Enable the browser’s **Share audio** option when offered. Sharing a browser tab is usually the most reliable way to include its sound. System audio can include other call participants and notifications. Your camera and microphone stay separate. Phones can watch and may lack the capability to present.
-- Screen sharing defaults to **Text clarity** in **Settings → Screen sharing**. It asks the encoder to preserve resolution and allows WebRTC to reduce frame rate under pressure. The app keeps the selected FPS ceiling without applying a second bandwidth-based cap. **Motion** prioritizes smoothness and may make text blurry. The default target is 60 FPS and the maximum bitrate is 20 Mbps per peer. Choose **Native (source size)** or a fixed resolution as needed. A four-person room can send the screen to three peers.
+- Screen sharing requests text detail and asks the encoder to preserve resolution. WebRTC may reduce frame rate under pressure. The app keeps the selected FPS ceiling without applying a second bandwidth-based cap. The default target is 60 FPS and the maximum bitrate is 20 Mbps per peer. Choose **Native (source size)** or a fixed resolution as needed. Fixed sizes preserve the source aspect ratio and scale down at the sender when needed. A four-person room can send the screen to three peers.
 - Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. A speed test measures a different path from the WebRTC connection. The **WebRTC path estimate** covers outgoing RTP on the selected peer connection and can differ from the speed test. A slow relay may need a different network or a connection retry. Use the zoom control on the shared screen to enlarge text and scroll to pan. Some browsers require stopping and restarting sharing to apply capture changes.
 
 ### Share connection diagnostics
@@ -107,7 +107,7 @@ For a relay investigation, copy diagnostics from both devices while they are in 
 | Camera is blurry | Check available upload bandwidth and camera settings. Small rooms and reliable uplinks reduce pressure on the device. |
 | Share button unavailable | Wait for the presenter to finish or open the room in a desktop browser with display capture support. |
 | No shared audio | Stop sharing and select a browser tab with its audio option enabled. Window and system audio depend on the browser and operating system. If playback is blocked, select **Play shared audio** on the viewer. |
-| Screen text is blurry | Use **Text clarity**, check sent resolution and relay latency in `?stats=1`, and try another network if the relay is constrained. The bitrate setting is a ceiling. |
+| Screen text is blurry | Check capture and sent resolution, the WebRTC limit and relay latency in `?stats=1`. A constrained relay can reduce frame rate or image quality. The bitrate setting is a ceiling. |
 | TURN unavailable | Check the Worker origin, Firebase project, database URL and Turnix Worker secret configuration. |
 
 ## Verification
