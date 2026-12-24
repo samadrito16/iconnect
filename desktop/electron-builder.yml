@@ -1,0 +1,32 @@
+appId: io.iconnect.desktop
+productName: iConnect
+directories:
+  app: app
+  output: release
+files:
+  - main.cjs
+  - links.cjs
+  - picker-preload.cjs
+  - picker.html
+  - picker.js
+  - renderer/**
+npmRebuild: false
+protocols:
+  - name: iConnect room invite
+    schemes: [iconnect]
+mac:
+  target: dmg
+  icon: build/icon.png
+  minimumSystemVersion: "13.0"
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSCameraUsageDescription: iConnect uses your camera when you enable video in a call.
+    NSMicrophoneUsageDescription: iConnect uses your microphone when you unmute in a call.
+win:
+  target: nsis
+  icon: build/icon.png
+nsis:
+  oneClick: false
+  perMachine: false

@@ -1,0 +1,9 @@
+{
+  "name": "iconnect",
+  "productName": "iConnect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private video rooms and screen sharing for small groups",
+  "author": "iConnect contributors",
+  "main": "main.cjs"
+}

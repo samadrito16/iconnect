@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Link2, Mic, MicOff, VideoOff } from 'lucide-react'
 import { cameraConstraints, captureInput, deviceError, micConstraints, stopTracks } from '../media/devices'
-import { newRoom, validRoom } from '../room'
+import { desktopInvite, newRoom, roomFromInvite } from '../room'
+import { desktopApp } from '../config'
 import { VideoFeed } from '../components/Media'
 import { DevicePicker } from '../components/DevicePicker'
 
@@ -79,9 +80,8 @@ export function Lobby({ room, error, join }: {
     let id = room
     const entered = url.trim()
     if (entered) {
-      try { id = validRoom(entered) ? entered : new URL(entered, location.origin).searchParams.get('room') ?? undefined }
-      catch { id = undefined }
-      if (!validRoom(id)) {
+      id = roomFromInvite(entered)
+      if (!id) {
         setInputError('Enter a valid iConnect invite link.')
         return
       }
@@ -132,6 +132,7 @@ export function Lobby({ room, error, join }: {
         <button className="button primary join-button" disabled={Boolean(error) || busy || !supported}>
           {room || url.trim() ? 'Join room' : 'Create room'} <ArrowRight size={17} aria-hidden="true" />
         </button>
+        {room && !desktopApp && <a className="button secondary" href={desktopInvite(room)}>Open in desktop app</a>}
       </form>
     </div>
   </main>

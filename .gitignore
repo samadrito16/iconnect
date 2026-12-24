@@ -12,3 +12,6 @@ ui-debug.log
 test-results/
 playwright-report/
 .DS_Store
+desktop/app/renderer/
+desktop/release/
+desktop/renderer-config.json

@@ -3,7 +3,8 @@ import { Check, Copy, Maximize2, MonitorUp, Shrink, Users } from 'lucide-react'
 import { CameraTile, RemoteAudio, VideoFeed } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
 import type { CallSession, CallView } from '../call/session'
-import { seats } from '../room'
+import { desktopInvite, seats, validRoom } from '../room'
+import { desktopApp, desktopWebInvite } from '../config'
 
 export function CallRoom({ view, session, local, name, leave }: {
   view: CallView; session: CallSession; local: MediaStream; name: string; leave: () => void
@@ -21,10 +22,16 @@ export function CallRoom({ view, session, local, name, leave }: {
   const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia)
   const ready = stage === 'In call'
   const hasScreen = Boolean(presenter || view.screen)
+  const roomId = new URLSearchParams(location.search).get('room')
+  const webInvite = desktopWebInvite ? new URL(desktopWebInvite) : undefined
+  if (webInvite && validRoom(roomId)) webInvite.searchParams.set('room', roomId)
+  const invite = desktopApp && validRoom(roomId)
+    ? webInvite?.href ?? desktopInvite(roomId)
+    : location.href
 
   async function copyLink() {
     try {
-      await navigator.clipboard.writeText(location.href)
+      await navigator.clipboard.writeText(invite)
       setCopy('copied')
     } catch {
       setCopy('manual')
@@ -45,7 +52,7 @@ export function CallRoom({ view, session, local, name, leave }: {
       </button>
     </header>
     {notice && <div className="call-notice" role="status">{notice}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
-    {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={location.href} onFocus={event => event.target.select()} /></label>}
+    {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
     <div className={`call-stage${hasScreen ? ' presenting' : ''}${hasScreen && expanded ? ' expanded' : ''}`}>
       {hasScreen && <section className="screen-stage" aria-label="Shared screen">
         <div className="screen-head"><MonitorUp size={17} /><span>{presenterName ?? name} is sharing</span>

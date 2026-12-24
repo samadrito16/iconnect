@@ -6,6 +6,10 @@ iConnect is a browser-based room for up to four people. Share an invite link, jo
 
 The interface uses a light, translucent glass style on macOS and Windows in browsers that support backdrop blur. Browsers without blur support, and browsers that expose a reduced transparency preference, use an opaque surface automatically. The effect is drawn with web styles and does not require a native desktop app.
 
+## Desktop app
+
+See the [desktop build guide](desktop/README.md) for the macOS DMG and Windows installer, room links, and media permissions.
+
 ## Run locally
 
 Use Node.js 22.12+ with npm. For the Firebase emulators, install JDK 25+ and point your shell's Java installation at it. Node 22 or 24 is recommended for Firebase CLI compatibility.

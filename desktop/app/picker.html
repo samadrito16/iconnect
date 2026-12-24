@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choose what to share</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; background: #fff3e7; color: #31211a; font: 14px system-ui, sans-serif; }
+    h1 { margin: 0 0 16px; font-size: 23px; }
+    #sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    button { border: 1px solid #cfa68d; border-radius: 10px; padding: 8px; background: #fffaf4; color: inherit; font: inherit; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #a83b09; outline-offset: 2px; }
+    button img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #31211a; border-radius: 5px; }
+    button span { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+    footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    #cancel { margin-left: auto; }
+  </style>
+</head>
+<body>
+  <h1>Choose what to share</h1>
+  <footer>
+    <label id="audio-option" hidden><input id="audio" type="checkbox"> Include system audio</label>
+    <button id="cancel" type="button">Cancel</button>
+  </footer>
+  <p id="status" role="status">Loading screens and windows…</p>
+  <div id="sources"></div>
+  <script src="/picker.js"></script>
+</body>
+</html>

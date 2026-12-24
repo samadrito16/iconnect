@@ -1,0 +1,17 @@
+{
+  "name": "iconnect-desktop-build",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build:renderer": "node build-renderer.mjs",
+    "fetch:electron": "install-electron",
+    "start": "electron app",
+    "package:mac": "electron-builder --mac --publish never",
+    "package:win": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
