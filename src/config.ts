@@ -23,8 +23,9 @@ export const stun: RTCIceServer[] = emulator ? [] : [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
 ]
 
-const defaultTurn = ['turn:free.expressturn.com:3478', '000000002113479908', 'cDMbIBj3qMsXT1jc5KK4ORy47OQ='] as const
-const turn = [env.VITE_TURN_URL, env.VITE_TURN_USERNAME, env.VITE_TURN_CREDENTIAL]
+const turn = env.DEV && env.MODE === 'development' && !desktop
+  ? [env.VITE_TURN_URL, env.VITE_TURN_USERNAME, env.VITE_TURN_CREDENTIAL]
+  : []
 
 export function expandTurnUrls(rawUrl: string) {
   return rawUrl.split(',').map(item => item.trim()).filter(Boolean).flatMap(url =>
@@ -41,25 +42,19 @@ export function buildManualTurn(url?: string, username?: string, credential?: st
 }
 
 export const turnEndpoint: string | undefined = emulator || desktop ? undefined : env.VITE_TURN_ENDPOINT
-export const manualTurn: RTCIceServer[] = emulator
-  ? []
-  : turn.every(Boolean)
-    ? buildManualTurn(turn[0], turn[1], turn[2])
-    : !turn.some(Boolean) && !turnEndpoint
-      ? buildManualTurn(defaultTurn[0], defaultTurn[1], defaultTurn[2])
-      : []
+export const manualTurn: RTCIceServer[] = turnEndpoint ? [] : buildManualTurn(turn[0], turn[1], turn[2])
 
 export function setupError() {
   if (!firebaseConfig.apiKey || !firebaseConfig.projectId || !firebaseConfig.databaseURL) {
     return 'Firebase configuration is missing. Follow the README to set up this app.'
   }
-  if (!emulator && !desktop && turn.some(Boolean) && !turn.every(Boolean)) {
+  if (!turnEndpoint && turn.some(Boolean) && !turn.every(Boolean)) {
     return 'Provide all three manual TURN settings or leave them blank.'
   }
   if (turnEndpoint && !/^https:\/\//.test(turnEndpoint)) {
     return 'The TURN credential endpoint must use HTTPS.'
   }
-  if (turn.every(Boolean) && !expandTurnUrls(turn[0]).every(url => /^turns?:/.test(url))) {
+  if (!turnEndpoint && turn[0] && !expandTurnUrls(turn[0]).every(url => /^turns?:/.test(url))) {
     return 'The manual TURN URL must begin with turn: or turns:.'
   }
   return undefined

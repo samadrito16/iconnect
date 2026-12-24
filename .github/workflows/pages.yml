@@ -38,9 +38,6 @@ jobs:
           VAR_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           VAR_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
           VAR_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT }}
-          VAR_TURN_URL: ${{ vars.VITE_TURN_URL }}
-          VAR_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
-          VAR_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
         run: |
           node -e '
           const fs = require("node:fs");
@@ -62,11 +59,6 @@ jobs:
             throw new Error("Missing VITE_FIREBASE_* configuration.");
           }
           if (process.env.VAR_TURN_ENDPOINT) values.VITE_TURN_ENDPOINT = process.env.VAR_TURN_ENDPOINT;
-          if (process.env.VAR_TURN_URL && process.env.VAR_TURN_USERNAME && process.env.VAR_TURN_CREDENTIAL) {
-            values.VITE_TURN_URL = process.env.VAR_TURN_URL;
-            values.VITE_TURN_USERNAME = process.env.VAR_TURN_USERNAME;
-            values.VITE_TURN_CREDENTIAL = process.env.VAR_TURN_CREDENTIAL;
-          }
           const lines = Object.entries(values).map(([k, v]) => `${k}=${v}`);
           fs.writeFileSync(".env.production.local", lines.join("\n") + "\n");
           '

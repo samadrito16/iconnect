@@ -37,6 +37,7 @@ await build({
   root,
   configFile: false,
   envFile: false,
+  envPrefix: [],
   base: './',
   plugins: [react(), tailwindcss()],
   define: {

@@ -419,11 +419,6 @@ describe('TURN and STUN configuration', () => {
     }])
     expect(buildManualTurn('', 'user', 'pass')).toEqual([])
     expect(stun[0].urls).toEqual(['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'])
-    expect(manualTurn[0]).toMatchObject({
-      urls: [
-        'turn:free.expressturn.com:3478?transport=udp',
-        'turn:free.expressturn.com:3478?transport=tcp',
-      ],
-    })
+    expect(manualTurn).toEqual([])
   })
 })

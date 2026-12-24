@@ -67,9 +67,9 @@ npx wrangler secret put TURN_KEY_API_TOKEN --config worker/wrangler.jsonc
 npx wrangler deploy --config worker/wrangler.jsonc
 ```
 
-4. Set `VITE_TURN_ENDPOINT` to the deployed Worker URL with `/turn-credentials` appended, then rebuild the frontend. The Worker verifies the Firebase identity and seat, applies rate limits and issues credentials that last 20 minutes. Connected peers periodically renew credentials when needed.
+4. Set `VITE_TURN_ENDPOINT` to the deployed Worker URL with `/turn-credentials` appended, then rebuild the frontend. For GitHub Pages, set it as a repository Actions variable. The Worker verifies the Firebase identity and seat, applies rate limits and issues credentials that last 20 minutes. Connected peers periodically renew credentials when needed.
 
-For a short local test, use `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` with temporary TURN credentials. The Worker endpoint takes precedence when set. Vite includes every `VITE_*` value in the browser bundle. Keep your permanent TURN key out of those variables. [Cloudflare credential documentation](https://developers.cloudflare.com/realtime/turn/generate-credentials/).
+For a short local test with a provider such as ExpressTURN, save `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the gitignored `.env.development.local` file and run `npm run dev`. Include the `turn:` scheme in the URL. The development server exposes those credentials to its browser clients, so keep the server local. A connected call shows **Relay** in the `?stats=1` overlay when it uses TURN. Production builds use `VITE_TURN_ENDPOINT` to obtain credentials at runtime. [Cloudflare credential documentation](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
 
 **Cost.** The default uses static hosting and Firebase signaling within their free-tier limits. Firebase Spark lists 100 concurrent Realtime Database connections, 1 GB stored and 10 GB downloaded per month. Cloudflare's optional relay has a shared 1,000 GB monthly Realtime egress allowance and charges $0.05 per additional GB. Rate limits protect issuance and do not cap egress. Monitor usage if you enable the relay. [Firebase pricing](https://firebase.google.com/pricing). [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/).
 
