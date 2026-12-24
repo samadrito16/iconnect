@@ -31,7 +31,7 @@ async function serveLocal(request) {
   if (request.method !== 'GET' || url.host !== 'local') return new Response(null, { status: 404 })
   const paths = {
     '/': join(renderer, 'index.html'),
-    '/iconnect.svg': join(renderer, 'iconnect.svg'),
+    '/iconnect-logo.svg': join(renderer, 'iconnect-logo.svg'),
     '/picker.html': join(__dirname, 'picker.html'),
     '/picker.js': join(__dirname, 'picker.js'),
   }

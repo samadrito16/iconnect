@@ -1,4 +1,8 @@
-# iConnect
+<p align="center">
+  <img src="public/iconnect-logo.svg" alt="iConnect logo" width="112" height="112" />
+</p>
+
+<h1 align="center">iConnect</h1>
 
 iConnect is a browser-based room for up to four people. Share an invite link, join with a camera and microphone, and present one screen while everyone's cameras remain available. Firebase exchanges signaling data. Browsers send media over WebRTC in a full mesh. The app has no recording feature.
 

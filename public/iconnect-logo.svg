@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">iConnect</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#df541e"/>
+      <stop offset="1" stop-color="#a62d10"/>
+    </linearGradient>
+    <mask id="first-crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <path fill="#fff" d="M0 0h128v128H0z"/>
+      <path fill="#000" d="M36.5 69h15v18h-15z"/>
+    </mask>
+    <mask id="second-crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <path fill="#fff" d="M0 0h128v128H0z"/>
+      <path fill="#000" d="M63.5 47h15v16h-15z"/>
+    </mask>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#tile)"/>
+  <g fill="none" stroke="#fff4e3" stroke-width="9">
+    <rect x="20" y="38" width="51" height="40" rx="15" mask="url(#first-crossing)"/>
+    <rect x="44" y="55" width="47" height="38" rx="13" mask="url(#second-crossing)"/>
+  </g>
+  <path fill="#fff4e3" d="m89 68 14-11c2.7-2.1 6-.3 6 3v25c0 3.3-3.3 5.1-6 3L89 77z"/>
+</svg>

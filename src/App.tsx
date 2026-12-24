@@ -71,7 +71,7 @@ export default function App() {
     <div className={`app-window${call ? ' in-call' : ''}`}>
     <header className="site-header">
       <div className="brand" aria-label="iConnect video rooms">
-        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect.svg`} alt="" width="37" height="37" />
+        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect-logo.svg`} alt="" width="37" height="37" />
         <span>iConnect</span><span className="brand-divider" aria-hidden="true" /><span className="brand-context">Video rooms</span>
       </div>
       <button ref={settingsTrigger} type="button" className="button secondary header-settings"
