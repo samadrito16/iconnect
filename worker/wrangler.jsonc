@@ -1,0 +1,15 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "iconnect-turn",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "vars": {
+    "APP_ORIGIN": "https://replace-me.pages.dev",
+    "FIREBASE_PROJECT_ID": "replace-me",
+    "FIREBASE_DATABASE_URL": "https://replace-me-default-rtdb.firebaseio.com"
+  },
+  "ratelimits": [
+    { "name": "SOURCE_LIMIT", "namespace_id": "4101", "simple": { "limit": 25, "period": 60 } },
+    { "name": "MEMBER_LIMIT", "namespace_id": "4102", "simple": { "limit": 6, "period": 60 } }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "name": "iconnect",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "dev": "vite",
+    "dev:emulator": "vite --mode emulator",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests/unit worker/tests",
+    "emulators": "firebase emulators:start --project demo-iconnect",
+    "test:rules": "firebase emulators:exec --project demo-iconnect --only auth,database 'vitest run tests/rules'",
+    "test:e2e": "firebase emulators:exec --project demo-iconnect --only auth,database 'playwright test'"
+  },
+  "dependencies": {
+    "firebase": "^12.7.0",
+    "jose": "^6.1.3",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "@playwright/test": "^1.57.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "eslint": "^9.39.0",
+    "firebase-tools": "^15.0.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.50.0",
+    "vite": "^7.3.0",
+    "vitest": "^4.0.0",
+    "wrangler": "^4.55.0"
+  }
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env*
+!.env.example
+.dev.vars*
+!.dev.vars.example
+.firebase/
+firebase-debug*.log
+database-debug.log
+ui-debug.log
+.wrangler/
+test-results/
+playwright-report/
+.DS_Store

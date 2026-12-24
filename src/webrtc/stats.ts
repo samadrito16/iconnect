@@ -1,0 +1,59 @@
+export type VideoStat = {
+  mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
+  fps?: number; mbps?: number; limited: boolean
+}
+export type ConnectionStats = { rtt?: number; route?: 'Direct' | 'Relay'; video: VideoStat[] }
+export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
+
+export function bitrate(current: Counter, previous?: Counter) {
+  if (!previous || current.time <= previous.time || current.bytes < previous.bytes) return
+  return (current.bytes - previous.bytes) * 8 / (current.time - previous.time) / 1000
+}
+
+export function readStats(report: RTCStatsReport, previous: Map<string, Counter>): ConnectionStats {
+  const result: ConnectionStats = { video: [] }
+  const current = new Map<string, Counter>()
+  report.forEach(stat => {
+    if (stat.type === 'transport' && stat.selectedCandidatePairId) {
+      const pair = report.get(stat.selectedCandidatePairId)
+      if (pair) {
+        if (typeof pair.currentRoundTripTime === 'number') result.rtt = pair.currentRoundTripTime * 1000
+        const types = [
+          report.get(pair.localCandidateId)?.candidateType,
+          report.get(pair.remoteCandidateId)?.candidateType,
+        ]
+        if (types.some(Boolean)) result.route = types.includes('relay') ? 'Relay' : 'Direct'
+      }
+    }
+    if ((stat.kind ?? stat.mediaType) !== 'video') return
+    if (stat.type !== 'outbound-rtp' && stat.type !== 'inbound-rtp') return
+    const outbound = stat.type === 'outbound-rtp'
+    const remote = outbound && stat.remoteId ? report.get(stat.remoteId) : undefined
+    const counter: Counter = {
+      bytes: outbound ? stat.bytesSent : stat.bytesReceived,
+      time: stat.timestamp,
+      frames: outbound ? stat.framesEncoded : stat.framesDecoded,
+      lost: outbound ? remote?.packetsLost : stat.packetsLost,
+      packets: outbound ? stat.packetsSent : stat.packetsReceived,
+    }
+    const prior = previous.get(stat.id)
+    current.set(stat.id, counter)
+    const frameDelta = counter.frames !== undefined && prior?.frames !== undefined ? counter.frames - prior.frames : -1
+    const elapsed = prior ? counter.time - prior.time : 0
+    const lost = (counter.lost ?? 0) - (prior?.lost ?? 0)
+    const packets = (counter.packets ?? 0) - (prior?.packets ?? 0)
+    result.video.push({
+      mid: stat.mid,
+      direction: outbound ? 'Sent' : 'Received',
+      width: stat.frameWidth,
+      height: stat.frameHeight,
+      fps: stat.framesPerSecond ?? (frameDelta >= 0 && elapsed > 0 ? frameDelta * 1000 / elapsed : undefined),
+      mbps: bitrate(counter, prior),
+      limited: ['bandwidth', 'cpu'].includes(stat.qualityLimitationReason) ||
+        Boolean(prior && packets > 10 && lost / packets > 0.07),
+    })
+  })
+  previous.clear()
+  for (const [id, counter] of current) previous.set(id, counter)
+  return result
+}
