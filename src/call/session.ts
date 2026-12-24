@@ -24,6 +24,7 @@ export class CallSession {
   private view = initialView()
   private room?: RoomConnection
   private peers = new Map<string, Peer>()
+  private peerRebuilds = new Map<string, number>()
   private closed = false
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private retries = 0
@@ -246,22 +247,39 @@ export class CallSession {
       if (ids.has(uid)) continue
       peer.close()
       this.peers.delete(uid)
+      this.peerRebuilds.delete(uid)
       delete views[uid]
     }
     this.update({ roster, peers: views })
     for (const member of Object.values(roster)) {
       if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
-      const peer = new Peer(room, this.view.uid, member.uid, new RelayCredentials(room), view => {
-        if (this.peers.get(member.uid) === peer) this.update({ peers: { ...this.view.peers, [member.uid]: view } })
-      }, this.settings)
-      this.peers.set(member.uid, peer)
-      peer.setPresenting(this.isPresenting())
-      peer.setTracks(this.outgoing())
-      peer.start()
+      this.createPeer(member.uid, room)
     }
     if (this.view.screen && this.view.presenter && !this.activePresenter() && !ids.has(this.view.uid)) {
       void this.stopSharing()
     }
+  }
+
+  private createPeer(uid: string, room: RoomConnection) {
+    const attempts = this.peerRebuilds.get(uid) ?? 0
+    const peer = new Peer(room, this.view.uid, uid, new RelayCredentials(room), view => {
+      if (this.peers.get(uid) !== peer) return
+      if (view.status === 'Connected') this.peerRebuilds.delete(uid)
+      this.update({ peers: { ...this.view.peers, [uid]: view } })
+    }, this.settings, () => {
+      if (this.closed || this.room !== room || this.peers.get(uid) !== peer) return
+      peer.close()
+      this.peers.delete(uid)
+      this.peerRebuilds.set(uid, attempts + 1)
+      this.update({ peers: { ...this.view.peers, [uid]: {
+        status: 'Reconnecting', tracks: {}, stats: { video: [] },
+      } } })
+      this.createPeer(uid, room)
+    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)))
+    this.peers.set(uid, peer)
+    peer.setPresenting(this.isPresenting())
+    peer.setTracks(this.outgoing())
+    peer.start()
   }
 
   private activePresenter() {
@@ -321,6 +339,7 @@ export class CallSession {
   private clearPeers() {
     this.peers.forEach(peer => peer.close())
     this.peers.clear()
+    this.peerRebuilds.clear()
   }
 
   private update(changes: Partial<CallView>) {

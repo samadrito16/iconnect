@@ -44,12 +44,14 @@ export class Peer {
   private lastScreenTuningAttempt = 0
   private relayConfiguration = ''
   private retrying = false
+  private localCandidates = 0
   private stats: ConnectionStats = { video: [] }
   private status: PeerStatus = 'Connecting'
 
   constructor(
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
+    private replaceStalled?: () => void, private initialRetryDelay = 5_000,
   ) {
     this.screenRate = initialScreenRate(settings)
     const initialIce = stun
@@ -69,6 +71,7 @@ export class Peer {
     })
     this.pc.onicecandidate = ({ candidate }) => {
       if (!candidate) return
+      this.localCandidates += 1
       this.queue(() => {
         const fragment = candidate.usernameFragment
         const generation = fragment ? this.iceGenerations.get(fragment) : this.localGeneration
@@ -79,7 +82,6 @@ export class Peer {
     this.pc.onconnectionstatechange = () => this.connectionChanged()
     this.pc.oniceconnectionstatechange = () => this.connectionChanged()
     this.samples = setInterval(() => this.queue(() => this.sample()), 2000)
-    this.scheduleRetry(12_000)
     if (relay.available) {
       this.tasks = relay.get().then(servers => {
         if (this.closed) return
@@ -89,6 +91,10 @@ export class Peer {
       }).catch(() => {})
       this.renew = setInterval(() => this.renewRelay(), 60_000)
     }
+    // Allow credential retrieval to finish before timing the initial ICE attempt.
+    void this.tasks.then(() => {
+      if (!this.closed && !this.isHealthy() && this.reconnect === undefined) this.scheduleRetry(this.initialRetryDelay)
+    })
   }
 
   setTracks(tracks: MediaTracks) {
@@ -173,6 +179,13 @@ export class Peer {
     this.cancelRetry()
     if (!manual && this.isHealthy()) {
       this.connectionChanged()
+      return
+    }
+    // Chromium can leave gathering stuck without producing any candidates.
+    // Restarting ICE on that same connection may leave gathering stuck too.
+    if (navigator.onLine && this.replaceStalled && this.localCandidates === 0 &&
+        this.pc.iceGatheringState === 'gathering' && this.pc.iceConnectionState === 'new') {
+      this.replaceStalled()
       return
     }
     this.setStatus('Reconnecting')

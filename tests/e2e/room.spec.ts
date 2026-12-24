@@ -470,14 +470,71 @@ test('a muted shared screen retries with backoff and wakes on browser online', a
   await expect.poll(playbackFrames).toBeGreaterThan(frames)
 })
 
+test('replaces a connection when ICE gathering produces no candidates', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  const stallFirstConnection = (page: Page) => page.evaluate(() => {
+    const Native = RTCPeerConnection
+    const peers: RTCPeerConnection[] = []
+    Object.assign(window, { stalledPeers: peers })
+    window.RTCPeerConnection = class extends Native {
+      constructor(config?: RTCConfiguration) {
+        super(config)
+        if (peers.push(this) === 1) {
+          const localDescription = Object.getOwnPropertyDescriptor(Native.prototype, 'localDescription')!.get!
+          Object.defineProperties(this, {
+            onicecandidate: { get: () => null, set: () => {} },
+            iceGatheringState: { get: () => 'gathering' },
+            iceConnectionState: { get: () => 'new' },
+            localDescription: { get: () => {
+              const description = localDescription.call(this) as RTCSessionDescription | null
+              if (!description) return null
+              return new RTCSessionDescription({
+                type: description.type,
+                sdp: description.sdp.replace(/^a=(?:candidate:.*|end-of-candidates)\r?\n/gm, ''),
+              })
+            } },
+          })
+        }
+      }
+    }
+  })
+  await stallFirstConnection(presenter)
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await stallFirstConnection(viewer)
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  const counts = await Promise.all([presenter, viewer].map(page =>
+    page.evaluate(() => (window as Window & { stalledPeers?: RTCPeerConnection[] }).stalledPeers?.length ?? 0)))
+  expect(Math.max(...counts)).toBeGreaterThan(1)
+})
+
 test('a presenter rejoins on browser online and resumes the original screen capture', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   const watchPeers = (page: Page) => page.evaluate(() => {
     const Native = RTCPeerConnection
     const peers: RTCPeerConnection[] = []
-    Object.assign(window, { debugPeers: peers })
+    const events: object[] = []
+    Object.assign(window, { debugPeers: peers, debugEvents: events })
     window.RTCPeerConnection = class extends Native {
-      constructor(config?: RTCConfiguration) { super(config); peers.push(this) }
+      constructor(config?: RTCConfiguration) {
+        super(config)
+        const index = peers.push(this) - 1
+        this.addEventListener('icecandidate', event => events.push({ index, event: 'candidate', present: Boolean(event.candidate) }))
+        this.addEventListener('icegatheringstatechange', () => events.push({ index, event: 'gathering', state: this.iceGatheringState }))
+        this.addEventListener('negotiationneeded', () => events.push({ index, event: 'negotiation' }))
+      }
+      override restartIce() { events.push({ index: peers.indexOf(this), event: 'restart' }); super.restartIce() }
+      override async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
+        try {
+          await super.addIceCandidate(candidate)
+          events.push({ index: peers.indexOf(this), event: 'added' })
+        } catch (error) {
+          events.push({ index: peers.indexOf(this), event: 'add failed', error: (error as Error).name })
+          throw error
+        }
+      }
     }
   })
   await watchPeers(presenter)
@@ -510,9 +567,12 @@ test('a presenter rejoins on browser online and resumes the original screen capt
   await expect(presenter.getByText('Live room', { exact: true })).toBeVisible()
   try { await hasFrames(viewer, 'Shared screen video') } catch (error) {
     const inspect = (page: Page) => page.evaluate(async () => {
-      const peers = (window as Window & { debugPeers?: RTCPeerConnection[] }).debugPeers ?? []
-      return Promise.all(peers.map(async peer => ({
-        state: peer.connectionState, signaling: peer.signalingState, ice: peer.iceConnectionState,
+      const { debugPeers = [], debugEvents = [] } = window as Window & { debugPeers?: RTCPeerConnection[]; debugEvents?: object[] }
+      return { events: debugEvents, peers: await Promise.all(debugPeers.map(async peer => ({
+        state: peer.connectionState, signaling: peer.signalingState, ice: peer.iceConnectionState, gathering: peer.iceGatheringState,
+        local: peer.localDescription?.type, remote: peer.remoteDescription?.type,
+        localCandidates: (peer.localDescription?.sdp.match(/^a=candidate:/gm) ?? []).length,
+        remoteCandidates: (peer.remoteDescription?.sdp.match(/^a=candidate:/gm) ?? []).length,
         transceivers: peer.getTransceivers().map(t => ({
           mid: t.mid, direction: t.currentDirection, send: t.sender.track?.readyState,
           hint: t.sender.track?.contentHint, receive: t.receiver.track.readyState, muted: t.receiver.track.muted,
@@ -520,7 +580,7 @@ test('a presenter rejoins on browser online and resumes the original screen capt
         video: [...(await peer.getStats()).values()].filter(s =>
           ['outbound-rtp', 'inbound-rtp'].includes(s.type) && s.kind === 'video'
         ).map(s => ({ type: s.type, frames: s.framesEncoded ?? s.framesDecoded, width: s.frameWidth, limit: s.qualityLimitationReason })),
-      })))
+      }))) }
     })
     console.log('Reconnect diagnostic', JSON.stringify(await Promise.all([inspect(presenter), inspect(viewer)])))
     throw error
