@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_SETTINGS, type AudioQuality, type CallSettings, type CameraResolution,
-  type FpsLimit, type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
+  type FpsLimit, type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 type Option<T extends string | number> = { value: T; label: string }
@@ -26,6 +26,11 @@ const fpsOptions: Option<FpsLimit>[] = [
 const screenFpsOptions: Option<FpsLimit>[] = [
   { value: 'auto', label: 'Auto (target 60 fps)' },
   ...fpsOptions.filter(option => option.value !== 'auto'),
+]
+
+const screenPriorityOptions: Option<ScreenPriority>[] = [
+  { value: 'text', label: 'Text clarity (Recommended)' },
+  { value: 'motion', label: 'Motion (Higher frame rate)' },
 ]
 
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
@@ -63,7 +68,7 @@ const audioQualityOptions: Option<AudioQuality>[] = [
 ]
 
 const codecOptions: Option<VideoCodecPreference>[] = [
-  { value: 'auto', label: 'Auto (H.264 for high FPS)' },
+  { value: 'auto', label: 'Auto (Based on content priority)' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
@@ -76,7 +81,7 @@ function SelectRow<T extends string | number>({
 }) {
   return <label className="setting-row">
     <span className="setting-label">{label}</span>
-    <select className="setting-select" value={String(value)} onChange={event => {
+    <select className="setting-select" aria-label={label} value={String(value)} onChange={event => {
       const raw = event.target.value
       const parsed = numeric && raw !== 'auto' && raw !== 'full' ? Number(raw) : raw
       onChange(parsed as T)
@@ -142,6 +147,8 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('screenResolution', value)} />
           <SelectRow label="Frame rate" value={settings.screenFps} options={screenFpsOptions} numeric
             onChange={value => set('screenFps', value)} />
+          <SelectRow label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
+            onChange={value => set('screenPriority', value)} />
           <SelectRow label="Max bitrate" value={settings.screenBitrate} options={screenBitrateOptions} numeric
             onChange={value => set('screenBitrate', value)} />
         </fieldset>

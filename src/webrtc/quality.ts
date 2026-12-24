@@ -1,6 +1,6 @@
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings, type FpsLimit,
-  type PresentingCameraHeight, type VideoCodecPreference,
+  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings,
+  type PresentingCameraHeight, type ScreenPriority, type VideoCodecPreference,
 } from '../settings'
 
 export const MAX_VIDEO_BITRATE = 10_000_000
@@ -14,12 +14,38 @@ export const SCREEN_CODECS = ['video/VP9', 'video/AV1', 'video/H264', 'video/VP8
 export const AV1_CODECS = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'] as const
 const HELPER_CODECS = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03'])
 
-export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference, screenFps: FpsLimit = 'auto') {
+export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference, priority: ScreenPriority = 'text') {
   if (codec === 'H264') return CAMERA_CODECS
   if (codec === 'VP9') return SCREEN_CODECS
   if (codec === 'AV1') return AV1_CODECS
   if (role === 'camera') return CAMERA_CODECS
-  return screenFps === 'auto' || screenFps === 60 ? CAMERA_CODECS : SCREEN_CODECS
+  return priority === 'motion' ? CAMERA_CODECS : SCREEN_CODECS
+}
+
+export const screenTargetFps = (settings: CallSettings) => settings.screenFps === 'auto' ? 60 : settings.screenFps
+export type ScreenRateState = { fps: number; candidate?: number; samples: number }
+export const initialScreenRate = (settings: CallSettings): ScreenRateState => ({ fps: screenTargetFps(settings), samples: 0 })
+
+// Give text a chance to remain sharp when the browser reports sustained congestion.
+// Recovery is slower than reduction to avoid oscillating as the bandwidth estimate changes.
+export function nextScreenRate(
+  previous: ScreenRateState, settings: CallSettings, availableMbps?: number, bandwidthLimited = false,
+): ScreenRateState {
+  const target = screenTargetFps(settings)
+  if (settings.screenPriority === 'motion') return initialScreenRate(settings)
+  const constrained = bandwidthLimited || previous.fps < target
+  let desired: number = target
+  if (constrained && availableMbps !== undefined) {
+    const ceiling = availableMbps < 0.35 ? 2 : availableMbps < 0.8 ? 5 :
+      availableMbps < 1.5 ? 10 : availableMbps < 3 ? 15 : availableMbps < 6 ? 30 : 60
+    desired = Math.min(target, ceiling)
+  } else if (bandwidthLimited && availableMbps === undefined) {
+    return previous
+  }
+  if (desired === previous.fps) return { fps: previous.fps, samples: 0 }
+  const samples = previous.candidate === desired ? previous.samples + 1 : 1
+  if (samples >= (desired < previous.fps ? 3 : 5)) return { fps: desired, samples: 0 }
+  return { fps: previous.fps, candidate: desired, samples }
 }
 
 export function orderVideoCodecs(codecs: ReadonlyArray<RTCRtpCodec>, preference: readonly string[]): RTCRtpCodec[] {
@@ -85,6 +111,7 @@ export async function tuneSender(
   role: 'camera' | 'screen' | 'mic',
   presenting = false,
   settings: CallSettings = DEFAULT_SETTINGS,
+  screenFps: number = screenTargetFps(settings),
 ) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
@@ -104,7 +131,7 @@ export async function tuneSender(
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
     if (role === 'screen') {
-      encoding.maxFramerate = settings.screenFps === 'auto' ? 60 : settings.screenFps
+      encoding.maxFramerate = screenFps
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
     } else if (throttledCamera) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
@@ -114,9 +141,8 @@ export async function tuneSender(
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
     }
   }
-  const highScreenFps = settings.screenFps === 'auto' || settings.screenFps === 60
   parameters.degradationPreference = role === 'screen'
-    ? highScreenFps ? 'maintain-framerate' : 'maintain-resolution'
+    ? settings.screenPriority === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
     : throttledCamera ? 'maintain-resolution' : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {
@@ -124,7 +150,7 @@ export async function tuneSender(
     const fallback = sender.getParameters()
     for (const encoding of fallback.encodings ?? []) {
       encoding.maxBitrate = maxBitrate
-      if (role === 'screen') encoding.maxFramerate = settings.screenFps === 'auto' ? 60 : settings.screenFps
+      if (role === 'screen') encoding.maxFramerate = screenFps
     }
     if (!fallback.encodings?.length) return
     try { await sender.setParameters(fallback) }

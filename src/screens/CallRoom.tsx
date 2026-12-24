@@ -76,7 +76,7 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
             retry={() => session.retryPeer(member.uid)} />
         })}
       </section>
-      {showStats && <StatsOverlay members={remoteMembers} peers={peers} />}
+      {showStats && <StatsOverlay members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
     </div>
     {ready && members.length === 1 && <p className="waiting" role="status">Waiting for others to join.</p>}
     {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}

@@ -6,7 +6,7 @@ import { withStun, type RelayCredentials } from './ice'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
-  preferVideoCodecs, presentingCameraScale, tuneSender,
+  initialScreenRate, nextScreenRate, preferVideoCodecs, presentingCameraScale, tuneSender,
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
@@ -31,6 +31,7 @@ export class Peer {
   private roles: TrackRoles = {}
   private senders = new Map<MediaRole, RTCRtpTransceiver>()
   private screenFallback = initialScreenFallback()
+  private screenRate = initialScreenRate(DEFAULT_SETTINGS)
   private presenting = false
   private pendingCodecRenegotiation = false
   private counters = new Map<string, Counter>()
@@ -50,6 +51,7 @@ export class Peer {
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
+    this.screenRate = initialScreenRate(settings)
     const initialIce = stun
     this.relayConfiguration = JSON.stringify(initialIce)
     this.pc = new RTCPeerConnection({
@@ -95,6 +97,7 @@ export class Peer {
         const desired = tracks[role]
         const existing = this.senders.get(role)
         if (desired === existing?.sender.track || (!desired && !existing)) continue
+        if (role === 'screen') this.screenRate = initialScreenRate(this.settings)
         if (role === 'camera' && desired && 'contentHint' in desired) desired.contentHint = 'motion'
         if (existing) {
           if (desired) {
@@ -104,6 +107,10 @@ export class Peer {
                 await tuneSender(existing.sender, 'camera', this.presenting, this.settings)
               } else if (role === 'mic') {
                 await tuneSender(existing.sender, 'mic', false, this.settings)
+              } else if (role === 'screen') {
+                await tuneSender(existing.sender, 'screen', this.presenting, this.settings, this.screenRate.fps)
+              } else if (role === 'screenAudio') {
+                await configureScreenAudio(existing.sender)
               }
               continue
             } catch {
@@ -118,7 +125,7 @@ export class Peer {
         if (desired) {
           const transceiver = this.pc.addTransceiver(desired, { direction: 'sendrecv' })
           if (role === 'camera' || role === 'screen') {
-            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenFps))
+            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenPriority))
           }
           this.senders.set(role, transceiver)
         }
@@ -145,9 +152,11 @@ export class Peer {
   updateSettings(settings: CallSettings) {
     const previous = this.settings
     const codecChanged = this.settings.videoCodec !== settings.videoCodec ||
-      (settings.videoCodec === 'auto' && this.settings.screenFps !== settings.screenFps)
+      (settings.videoCodec === 'auto' && this.settings.screenPriority !== settings.screenPriority)
+    const rateChanged = previous.screenFps !== settings.screenFps || previous.screenPriority !== settings.screenPriority
+    if (rateChanged) this.screenRate = initialScreenRate(settings)
     const senderChanged = previous.cameraBitrate !== settings.cameraBitrate ||
-      previous.screenBitrate !== settings.screenBitrate || previous.screenFps !== settings.screenFps ||
+      previous.screenBitrate !== settings.screenBitrate || rateChanged ||
       previous.presentingCameraHeight !== settings.presentingCameraHeight || previous.audioQuality !== settings.audioQuality
     this.settings = settings
     if (!codecChanged && !senderChanged) return
@@ -367,7 +376,7 @@ export class Peer {
   private configureVideoSenders() {
     return Promise.all((['camera', 'screen', 'mic'] as const).map(role => {
       const sender = this.senders.get(role)?.sender
-      return sender ? tuneSender(sender, role, this.presenting, this.settings) : undefined
+      return sender ? tuneSender(sender, role, this.presenting, this.settings, this.screenRate.fps) : undefined
     }))
   }
 
@@ -382,7 +391,7 @@ export class Peer {
     let applied = false
     for (const role of ['camera', 'screen'] as const) {
       const transceiver = this.senders.get(role)
-      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenFps))) {
+      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenPriority))) {
         applied = true
       }
     }
@@ -420,15 +429,17 @@ export class Peer {
 
     const screen = this.senders.get('screen')
     if (!screen?.sender.track?.enabled || screen.mid === null) return
-    const targetFps = this.settings.screenFps === 'auto' ? 60 : this.settings.screenFps
+    const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
+    const previousRate = this.screenRate
+    this.screenRate = nextScreenRate(previousRate, this.settings, next.availableMbps, report?.limitation === 'bandwidth')
+    const targetFps = this.screenRate.fps
     const screenEncoding = screen.sender.getParameters().encodings?.[0]
     if (this.pc.signalingState === 'stable' && screenEncoding && screenEncoding.maxFramerate !== targetFps &&
-        Date.now() - this.lastScreenTuningAttempt > 30_000) {
+        (previousRate.fps !== targetFps || Date.now() - this.lastScreenTuningAttempt > 30_000)) {
       this.lastScreenTuningAttempt = Date.now()
-      await tuneSender(screen.sender, 'screen', this.presenting, this.settings)
+      await tuneSender(screen.sender, 'screen', this.presenting, this.settings, targetFps)
       if (this.closed) return
     }
-    const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
     if (!report) return
     const step = nextScreenFallback(
       this.screenFallback,
@@ -476,12 +487,16 @@ export class Peer {
       role: video.mid && (video.direction === 'Received' ? this.roles[video.mid] :
         [...this.senders].find(([, sender]) => sender.mid === video.mid)?.[0]),
     })) }
-    this.changed({ status: this.status, tracks, stats })
+    const screenFpsCap = this.senders.get('screen')?.sender.track &&
+      this.screenRate.fps < (this.settings.screenFps === 'auto' ? 60 : this.settings.screenFps)
+      ? this.screenRate.fps : undefined
+    this.changed({ status: this.status, tracks, stats, screenFpsCap })
   }
 }
 
 export type PeerView = {
   status: PeerStatus
   tracks: MediaTracks
+  screenFpsCap?: number
   stats: Omit<ConnectionStats, 'video'> & { video: Array<ConnectionStats['video'][number] & { role?: string }> }
 }

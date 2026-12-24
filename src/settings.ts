@@ -4,10 +4,12 @@ export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
 export type FpsLimit = 'auto' | 15 | 30 | 60
 export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
 export type AudioQuality = 'voice' | 'music'
+export type ScreenPriority = 'text' | 'motion'
 
 export type CallSettings = {
   screenResolution: ScreenResolution
   screenFps: FpsLimit
+  screenPriority: ScreenPriority
   screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000 | 20_000_000 | 30_000_000
   cameraResolution: CameraResolution
   cameraFps: FpsLimit
@@ -24,6 +26,7 @@ export type CallSettings = {
 export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
   screenFps: 'auto',
+  screenPriority: 'text',
   screenBitrate: 20_000_000,
   cameraResolution: '1080p',
   cameraFps: 'auto',
@@ -62,6 +65,7 @@ export function sanitizeSettings(raw: unknown): CallSettings {
   return {
     screenResolution: pick(input.screenResolution, screenResolutions, DEFAULT_SETTINGS.screenResolution),
     screenFps: pick(input.screenFps, fpsLimits, DEFAULT_SETTINGS.screenFps),
+    screenPriority: pick(input.screenPriority, ['text', 'motion'] as const, DEFAULT_SETTINGS.screenPriority),
     screenBitrate: pick(input.screenBitrate, screenBitrates, DEFAULT_SETTINGS.screenBitrate),
     cameraResolution: pick(input.cameraResolution, cameraResolutions, DEFAULT_SETTINGS.cameraResolution),
     cameraFps: pick(input.cameraFps, fpsLimits, DEFAULT_SETTINGS.cameraFps),

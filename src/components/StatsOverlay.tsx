@@ -3,21 +3,30 @@ import type { PeerView } from '../webrtc/peer'
 const roleLabels: Record<string, string> = { camera: 'camera', screen: 'screen' }
 const unavailable = '—'
 
-export function StatsOverlay({ members, peers }: {
-  members: { uid: string; name: string }[]; peers: Record<string, PeerView>
+export function StatsOverlay({ members, peers, retry }: {
+  members: { uid: string; name: string }[]; peers: Record<string, PeerView>; retry: (uid: string) => void
 }) {
   return <details className="stats-overlay" open>
     <summary>Connection stats</summary>
     {members.length === 0 && <p>Waiting for a peer.</p>}
     {members.map(({ uid, name }) => {
-      const stats = peers[uid]?.stats
+      const peer = peers[uid]
+      const stats = peer?.stats
+      const slowRelay = stats?.route === 'Relay' &&
+        ((stats.rtt !== undefined && stats.rtt > 350) || (stats.availableMbps !== undefined && stats.availableMbps < 1))
       return <section key={uid} className="stats-peer" aria-label={`Connection to ${name}`}>
         <h2>{name}</h2>
         <dl className="stats-metrics">
           <div><dt>Route</dt><dd>{stats?.route ?? unavailable}</dd></div>
+          {stats?.relayTransport && <div><dt>TURN transport</dt><dd>{stats.relayTransport}</dd></div>}
           <div><dt>RTT</dt><dd>{stats?.rtt === undefined ? unavailable : `${Math.round(stats.rtt)} ms`}</dd></div>
-          <div><dt>Local upload estimate</dt><dd>{stats?.availableMbps === undefined ? unavailable : `${stats.availableMbps.toFixed(1)} Mbps`}</dd></div>
+          <div><dt>Local upload estimate</dt><dd>{stats?.availableMbps === undefined ? unavailable : `${stats.availableMbps.toFixed(2)} Mbps`}</dd></div>
         </dl>
+        {slowRelay && <div className="stats-advice">
+          <p>The browser reports high relay latency or low available bandwidth. Try another network or retry the connection.</p>
+          <button type="button" onClick={() => retry(uid)}>Retry connection</button>
+        </div>}
+        {peer?.screenFpsCap && <p>Screen text mode is targeting up to {peer.screenFpsCap} fps while bandwidth is limited.</p>}
         {!stats?.video.length && <p>Waiting for video stats.</p>}
         {stats?.video.map(video => <div className="stats-stream" key={video.id}>
           <h3>{video.direction} {roleLabels[video.role ?? ''] ?? 'video'}</h3>

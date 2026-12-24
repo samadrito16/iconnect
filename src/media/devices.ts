@@ -47,8 +47,16 @@ export const macbookScreenConstraints: MediaTrackConstraints = {
   width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 },
 }
 
-export function screenContentHint(settings: CallSettings): 'motion' | 'detail' {
-  return settings.screenFps === 'auto' || settings.screenFps === 60 ? 'motion' : 'detail'
+export function screenContentHint(settings: CallSettings): 'motion' | 'text' {
+  return settings.screenPriority === 'motion' ? 'motion' : 'text'
+}
+
+export function applyScreenContentHint(track: MediaStreamTrack, settings: CallSettings) {
+  if (!('contentHint' in track)) return
+  try { track.contentHint = screenContentHint(settings) }
+  catch {
+    try { track.contentHint = settings.screenPriority === 'text' ? 'detail' : 'motion' } catch { /* Optional hint. */ }
+  }
 }
 
 export type ScreenEnvironment = {
@@ -68,7 +76,9 @@ function isMacOS(env: ScreenEnvironment) {
 /** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
   const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
-  if (settings.screenResolution === 'native') return { frameRate }
+  if (settings.screenResolution === 'native') {
+    return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
+  }
   if (settings.screenResolution !== 'auto') {
     const { width, height } = screenSizes[settings.screenResolution]
     return { width: { ideal: width }, height: { ideal: height }, frameRate }
@@ -90,12 +100,14 @@ export function screenConstraints(env?: ScreenEnvironment, settings: CallSetting
 }
 
 export async function captureScreen(settings: CallSettings = DEFAULT_SETTINGS) {
-  const stream = await navigator.mediaDevices.getDisplayMedia({
+  const options: DisplayMediaStreamOptions & { systemAudio: 'include' } = {
     video: screenConstraints(undefined, settings),
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
-  })
+    systemAudio: 'include',
+  }
+  const stream = await navigator.mediaDevices.getDisplayMedia(options)
   const [video] = stream.getVideoTracks()
-  if (video && 'contentHint' in video) video.contentHint = screenContentHint(settings)
+  if (video) applyScreenContentHint(video, settings)
   const [audio] = stream.getAudioTracks()
   if (audio && 'contentHint' in audio) audio.contentHint = 'music'
   return stream
@@ -114,7 +126,7 @@ export function applyTrackConstraints(
       ? cameraConstraintsFor(settings)
       : screenConstraints(undefined, settings)
   return Promise.all(tracks.filter(track => track.readyState === 'live').map(async track => {
-    if (kind === 'screen' && 'contentHint' in track) track.contentHint = screenContentHint(settings)
+    if (kind === 'screen') applyScreenContentHint(track, settings)
     if (typeof track.applyConstraints !== 'function') return false
     try { await track.applyConstraints(constraints); return true } catch { return false }
   })).then(results => results.every(Boolean))

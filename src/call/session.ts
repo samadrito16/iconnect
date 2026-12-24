@@ -1,5 +1,5 @@
 import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
-import { applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
+import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
@@ -63,6 +63,11 @@ export class CallSession {
           this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
         }
       })
+    }
+    if (previous.screenPriority !== settings.screenPriority) {
+      for (const track of this.view.screen?.getVideoTracks() ?? []) {
+        applyScreenContentHint(track, settings)
+      }
     }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
   }
@@ -191,7 +196,16 @@ export class CallSession {
         return
       }
       track.onended = () => { void this.stopSharing() }
-      this.update({ screen, presenter })
+      const audio = screen.getAudioTracks().find(track => track.readyState === 'live')
+      if (audio) audio.onended = () => {
+        if (this.view.screen !== screen) return
+        this.update({ notice: 'Shared audio ended. Stop sharing and select a source with audio to share it again.' })
+        this.refreshOutgoing()
+      }
+      this.update({
+        screen, presenter,
+        notice: audio ? undefined : 'No shared audio was provided. To share sound, stop sharing and select a source with the browser’s audio option enabled.',
+      })
       this.refreshOutgoing()
     } catch (error) {
       stopTracks(this.pendingScreen)
@@ -207,7 +221,7 @@ export class CallSession {
   async stopSharing() {
     if (!this.view.screen) return
     stopTracks(this.view.screen)
-    this.update({ screen: undefined, sharing: true })
+    this.update({ screen: undefined, sharing: true, notice: undefined })
     this.refreshOutgoing()
     await this.room?.releasePresenter()
     this.update({ sharing: false })
@@ -279,7 +293,7 @@ export class CallSession {
       camera: this.local.getVideoTracks().find(track => track.readyState === 'live'),
       mic: this.local.getAudioTracks().find(track => track.readyState === 'live'),
       screen: this.view.screen?.getVideoTracks()[0],
-      screenAudio: this.view.screen?.getAudioTracks()[0],
+      screenAudio: this.view.screen?.getAudioTracks().find(track => track.readyState === 'live'),
     }
   }
 

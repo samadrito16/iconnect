@@ -1,20 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { stun } from '../../src/config'
 import { withStun } from '../../src/webrtc/ice'
 import { decodeSignal } from '../../src/firebase/signals'
 import {
-  applyTrackConstraints, cameraConstraintsFor, macbookScreenConstraints,
-  micConstraintsFor, screenConstraints, standardScreenConstraints,
+  applyTrackConstraints, cameraConstraintsFor, captureScreen, macbookScreenConstraints,
+  micConstraintsFor, screenConstraints, screenContentHint, standardScreenConstraints,
 } from '../../src/media/devices'
 import { newRoom, validRoom } from '../../src/room'
 import {
   DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
 import {
-  CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, MAX_VIDEO_BITRATE,
+  CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate, MAX_VIDEO_BITRATE,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
+  nextScreenRate, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -95,6 +95,24 @@ describe('screen capture constraints', () => {
 })
 
 describe('sender quality tuning', () => {
+  it('preserves text detail and lowers the FPS target only after sustained congestion', () => {
+    const settings = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
+    expect(screenContentHint(settings)).toBe('text')
+    expect(screenContentHint({ ...settings, screenPriority: 'motion' })).toBe('motion')
+    let rate = initialScreenRate(settings)
+    rate = nextScreenRate(rate, settings, 0.1, true)
+    expect(rate.fps).toBe(60)
+    rate = nextScreenRate(rate, settings, 0.1, true)
+    rate = nextScreenRate(rate, settings, 0.1, true)
+    expect(rate.fps).toBe(2)
+    for (let i = 0; i < 4; i++) rate = nextScreenRate(rate, settings, 8, false)
+    expect(rate.fps).toBe(2)
+    rate = nextScreenRate(rate, settings, 8, false)
+    expect(rate.fps).toBe(60)
+    expect(nextScreenRate(initialScreenRate(settings), settings, undefined, true).fps).toBe(60)
+    expect(nextScreenRate(rate, { ...settings, screenPriority: 'motion' }, 0.1, true).fps).toBe(60)
+  })
+
   it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
     expect(MAX_VIDEO_BITRATE).toBe(10_000_000)
     const applied: RTCRtpSendParameters[] = []
@@ -107,7 +125,7 @@ describe('sender quality tuning', () => {
     await tuneSender(sender, 'screen')
     expect(applied.map(({ encodings, degradationPreference }) => ({ encodings, degradationPreference }))).toEqual([
       { encodings: [{ maxBitrate: 10_000_000 }], degradationPreference: 'balanced' },
-      { encodings: [{ maxBitrate: 20_000_000, maxFramerate: 60 }], degradationPreference: 'maintain-framerate' },
+      { encodings: [{ maxBitrate: 20_000_000, maxFramerate: 60 }], degradationPreference: 'maintain-resolution' },
     ])
   })
 
@@ -166,6 +184,8 @@ describe('sender quality tuning', () => {
     } as unknown as RTCRtpSender
     await tuneSender(screenSender, 'screen', true)
     expect(screenParams.encodings[0]).toEqual({ maxBitrate: 20_000_000, maxFramerate: 60 })
+    expect(screenParams.degradationPreference).toBe('maintain-resolution')
+    await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenPriority: 'motion' })
     expect(screenParams.degradationPreference).toBe('maintain-framerate')
     await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenFps: 30 })
     expect(screenParams.encodings[0].maxFramerate).toBe(30)
@@ -189,6 +209,25 @@ describe('sender quality tuning', () => {
     expect(calls).toBe(2)
     expect(finalParams?.encodings[0].maxBitrate).toBe(1_000_000)
   })
+})
+
+it('requests optional screen audio and preserves separate audio and text tracks', async () => {
+  const video = { contentHint: '' }
+  const audio = { contentHint: '' }
+  const stream = { getVideoTracks: () => [video], getAudioTracks: () => [audio] }
+  const getDisplayMedia = vi.fn(async () => stream)
+  vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia } })
+  try {
+    expect(await captureScreen()).toBe(stream)
+    expect(getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({
+      systemAudio: 'include',
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
+    }))
+    expect(video.contentHint).toBe('text')
+    expect(audio.contentHint).toBe('music')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 describe('call settings and live constraints', () => {
@@ -254,7 +293,7 @@ describe('call settings and live constraints', () => {
       width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 60, max: 60 },
     })
     expect(screenConstraints({}, { ...settings, screenResolution: 'native' })).toEqual({
-      frameRate: { ideal: 60, max: 60 },
+      frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
     })
 
     const applied: MediaTrackConstraints[] = []
@@ -308,8 +347,8 @@ describe('call settings and live constraints', () => {
     expect(camParams.encodings[0]).toEqual({ maxBitrate: 5_000_000, scaleResolutionDownBy: 1 })
     expect(camParams.degradationPreference).toBe('balanced')
 
-    expect(codecPreferenceFor('screen', 'auto')).toEqual(CAMERA_CODECS)
-    expect(codecPreferenceFor('screen', 'auto', 30)).toEqual(SCREEN_CODECS)
+    expect(codecPreferenceFor('screen', 'auto')).toEqual(SCREEN_CODECS)
+    expect(codecPreferenceFor('screen', 'auto', 'motion')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('camera', 'auto')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('screen', 'H264')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('camera', 'AV1')[0]).toBe('video/AV1')

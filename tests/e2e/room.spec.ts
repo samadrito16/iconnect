@@ -193,6 +193,11 @@ test('a 1440p share uses the desktop viewport while leaving the controls fully v
   expect(displayed.fit).toBe('contain')
   expect(displayed.width).toBeGreaterThanOrEqual(1000)
   expect(displayed.height).toBeGreaterThanOrEqual(562.5)
+  await viewer.getByRole('button', { name: 'Change shared screen zoom (currently 1×)' }).click()
+  await expect(viewer.getByRole('button', { name: 'Change shared screen zoom (currently 2×)' })).toBeVisible()
+  expect(await viewer.locator('.screen-frame').evaluate(frame => frame.scrollWidth > frame.clientWidth)).toBe(true)
+  await viewer.getByRole('button', { name: 'Change shared screen zoom (currently 2×)' }).click()
+  await viewer.getByRole('button', { name: 'Change shared screen zoom (currently 3×)' }).click()
   await expect(viewer.getByRole('navigation', { name: 'Call controls' })).toBeInViewport({ ratio: 1 })
   expect(await viewer.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(800)
 
@@ -234,22 +239,65 @@ test('the opt-in overlay updates with live camera and screen stats', async ({ br
   await expect(peer).toBeHidden()
 })
 
-type VideoPressure = { peer?: RTCPeerConnection; samples: number }
+type VideoPressure = { peers: Set<RTCPeerConnection>; samples: number }
+
+test('text sharing reduces its frame-rate target on a constrained path and recovers', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  await presenter.evaluate(() => {
+    const pressure = { bandwidth: 100_000, peers: new Set<RTCPeerConnection>() }
+    Object.assign(window, { screenPressure: pressure })
+    const getStats = RTCPeerConnection.prototype.getStats
+    RTCPeerConnection.prototype.getStats = async function (selector) {
+      const report = await getStats.call(this, selector)
+      const constrained = new Map(report)
+      for (const stat of report.values()) {
+        if (stat.type === 'candidate-pair') {
+          constrained.set(stat.id, { ...stat, availableOutgoingBitrate: pressure.bandwidth })
+        }
+        if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
+          constrained.set(stat.id, { ...stat, qualityLimitationReason: 'bandwidth' })
+        }
+      }
+      pressure.peers.add(this)
+      return constrained as RTCStatsReport
+    }
+  })
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  const screenParameters = () => presenter.evaluate(() => {
+    const { screenPressure } = window as Window & {
+      screenPressure?: { bandwidth: number; peers: Set<RTCPeerConnection> }
+    }
+    const sender = [...screenPressure?.peers ?? []].filter(peer => peer.connectionState !== 'closed')
+      .flatMap(peer => peer.getSenders()).find(item => item.track?.contentHint === 'text')
+    const params = sender?.getParameters()
+    return { fps: params?.encodings[0]?.maxFramerate, preference: params?.degradationPreference }
+  })
+  await expect.poll(screenParameters, { timeout: 15_000 }).toEqual({ fps: 2, preference: 'maintain-resolution' })
+  await presenter.evaluate(() => {
+    const { screenPressure } = window as Window & { screenPressure?: { bandwidth: number } }
+    screenPressure!.bandwidth = 8_000_000
+  })
+  await expect.poll(screenParameters, { timeout: 18_000 }).toEqual({ fps: 60, preference: 'maintain-resolution' })
+})
 
 test('sustained bandwidth pressure leaves the presenting camera and screen settings in place', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!, true)
   await presenter.evaluate(() => {
-    const pressure: VideoPressure = { samples: 0 }
+    const pressure: VideoPressure = { samples: 0, peers: new Set() }
     Object.assign(window, { videoPressure: pressure })
     const getStats = RTCPeerConnection.prototype.getStats
     RTCPeerConnection.prototype.getStats = async function (selector) {
       const report = await getStats.call(this, selector)
-      const sendingVideo = [...report.values()].filter(stat =>
-        stat.type === 'outbound-rtp' && stat.kind === 'video' && stat.framesEncoded > 0)
-      if (sendingVideo.length < 2) return report
+      const senders = this.getSenders().filter(sender => sender.track?.kind === 'video')
+      if (senders.length < 2) return report
+      const sendingVideo = [...report.values()].filter(stat => stat.type === 'outbound-rtp' && stat.kind === 'video')
       const constrained = new Map(report)
       for (const stat of sendingVideo) constrained.set(stat.id, { ...stat, qualityLimitationReason: 'bandwidth' })
-      pressure.peer = this
+      pressure.peers.add(this)
       pressure.samples += 1
       return constrained as RTCStatsReport
     }
@@ -267,7 +315,8 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
   }), { timeout: 15_000 }).toBeGreaterThanOrEqual(4)
   const configurations = await presenter.evaluate(() => {
     const { videoPressure } = window as Window & { videoPressure?: VideoPressure }
-    const senders = videoPressure?.peer?.getSenders() ?? []
+    const senders = [...videoPressure?.peers ?? []].filter(peer => peer.connectionState !== 'closed')
+      .flatMap(peer => peer.getSenders())
     return Object.fromEntries(senders.filter(sender => sender.track?.kind === 'video').map(sender => {
       const { degradationPreference, encodings } = sender.getParameters()
       const { width, height } = sender.track!.getSettings()
@@ -281,7 +330,7 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
   })
   expect(configurations).toMatchObject({
     motion: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
-    detail: { degradationPreference: 'maintain-resolution', maxFramerate: null, scale: 1 },
+    text: { degradationPreference: 'maintain-resolution', scale: 1 },
   })
   expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
 })
@@ -423,6 +472,15 @@ test('a muted shared screen retries with backoff and wakes on browser online', a
 
 test('a presenter rejoins on browser online and resumes the original screen capture', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
+  const watchPeers = (page: Page) => page.evaluate(() => {
+    const Native = RTCPeerConnection
+    const peers: RTCPeerConnection[] = []
+    Object.assign(window, { debugPeers: peers })
+    window.RTCPeerConnection = class extends Native {
+      constructor(config?: RTCConfiguration) { super(config); peers.push(this) }
+    }
+  })
+  await watchPeers(presenter)
   await presenter.evaluate(() => {
     const send = WebSocket.prototype.send
     WebSocket.prototype.send = function (data) {
@@ -432,6 +490,7 @@ test('a presenter rejoins on browser online and resumes the original screen capt
   })
   await connect(presenter, 'Create room')
   const viewer = await guest(browser, 'Bryn', presenter.url())
+  await watchPeers(viewer)
   await connect(viewer)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
   await hasFrames(viewer, 'Shared screen video')
@@ -449,7 +508,23 @@ test('a presenter rejoins on browser online and resumes the original screen capt
     window.dispatchEvent(new Event('online'))
   })
   await expect(presenter.getByText('Live room', { exact: true })).toBeVisible()
-  await hasFrames(viewer, 'Shared screen video')
+  try { await hasFrames(viewer, 'Shared screen video') } catch (error) {
+    const inspect = (page: Page) => page.evaluate(async () => {
+      const peers = (window as Window & { debugPeers?: RTCPeerConnection[] }).debugPeers ?? []
+      return Promise.all(peers.map(async peer => ({
+        state: peer.connectionState, signaling: peer.signalingState, ice: peer.iceConnectionState,
+        transceivers: peer.getTransceivers().map(t => ({
+          mid: t.mid, direction: t.currentDirection, send: t.sender.track?.readyState,
+          hint: t.sender.track?.contentHint, receive: t.receiver.track.readyState, muted: t.receiver.track.muted,
+        })),
+        video: [...(await peer.getStats()).values()].filter(s =>
+          ['outbound-rtp', 'inbound-rtp'].includes(s.type) && s.kind === 'video'
+        ).map(s => ({ type: s.type, frames: s.framesEncoded ?? s.framesDecoded, width: s.frameWidth, limit: s.qualityLimitationReason })),
+      })))
+    })
+    console.log('Reconnect diagnostic', JSON.stringify(await Promise.all([inspect(presenter), inspect(viewer)])))
+    throw error
+  }
   const resumedTrack = await presenter.locator('video[aria-label="Shared screen video"]').evaluate(element => {
     const [track] = ((element as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()
     return { id: track.id, readyState: track.readyState }
