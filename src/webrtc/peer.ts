@@ -40,6 +40,7 @@ export class Peer {
   private restartAttempts = 0
   private mutedScreenSince?: number
   private screenStalled = false
+  private lastScreenTuningAttempt = 0
   private relayConfiguration = ''
   private retrying = false
   private stats: ConnectionStats = { video: [] }
@@ -419,6 +420,14 @@ export class Peer {
 
     const screen = this.senders.get('screen')
     if (!screen?.sender.track?.enabled || screen.mid === null) return
+    const targetFps = this.settings.screenFps === 'auto' ? 60 : this.settings.screenFps
+    const screenEncoding = screen.sender.getParameters().encodings?.[0]
+    if (this.pc.signalingState === 'stable' && screenEncoding && screenEncoding.maxFramerate !== targetFps &&
+        Date.now() - this.lastScreenTuningAttempt > 30_000) {
+      this.lastScreenTuningAttempt = Date.now()
+      await tuneSender(screen.sender, 'screen', this.presenting, this.settings)
+      if (this.closed) return
+    }
     const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
     if (!report) return
     const step = nextScreenFallback(

@@ -4,7 +4,7 @@ export type VideoStat = {
   limitation?: 'cpu' | 'bandwidth'
   capture?: { width?: number; height?: number; fps?: number }
 }
-export type ConnectionStats = { rtt?: number; route?: 'Direct' | 'Relay'; video: VideoStat[] }
+export type ConnectionStats = { rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; video: VideoStat[] }
 export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
 
 export function bitrate(current: Counter, previous?: Counter) {
@@ -20,6 +20,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       const pair = report.get(stat.selectedCandidatePairId)
       if (pair) {
         if (typeof pair.currentRoundTripTime === 'number') result.rtt = pair.currentRoundTripTime * 1000
+        if (typeof pair.availableOutgoingBitrate === 'number') result.availableMbps = pair.availableOutgoingBitrate / 1_000_000
         const types = [
           report.get(pair.localCandidateId)?.candidateType,
           report.get(pair.remoteCandidateId)?.candidateType,

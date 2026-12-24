@@ -120,9 +120,18 @@ export async function tuneSender(
     : throttledCamera ? 'maintain-resolution' : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {
-    // Some engines support a bitrate cap even when other controls are unavailable.
+    // Retry with the screen frame-rate target before dropping unsupported controls.
     const fallback = sender.getParameters()
-    for (const encoding of fallback.encodings ?? []) encoding.maxBitrate = maxBitrate
-    if (fallback.encodings?.length) await sender.setParameters(fallback).catch(() => {})
+    for (const encoding of fallback.encodings ?? []) {
+      encoding.maxBitrate = maxBitrate
+      if (role === 'screen') encoding.maxFramerate = settings.screenFps === 'auto' ? 60 : settings.screenFps
+    }
+    if (!fallback.encodings?.length) return
+    try { await sender.setParameters(fallback) }
+    catch {
+      const bitrateOnly = sender.getParameters()
+      for (const encoding of bitrateOnly.encodings ?? []) encoding.maxBitrate = maxBitrate
+      if (bitrateOnly.encodings?.length) await sender.setParameters(bitrateOnly).catch(() => {})
+    }
   }
 }

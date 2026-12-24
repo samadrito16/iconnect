@@ -56,10 +56,10 @@ it('derives bitrate from counters and leaves missing metrics unavailable', () =>
   expect(bitrate({ bytes: 10, time: 2000 }, { bytes: 150, time: 1000 })).toBeUndefined()
   const report = new Map([
     ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
-    ['pair', { currentRoundTripTime: .046, localCandidateId: 'local' }],
+    ['pair', { currentRoundTripTime: .046, availableOutgoingBitrate: 5_500_000, localCandidateId: 'local' }],
     ['local', { candidateType: 'relay' }],
   ]) as RTCStatsReport
-  expect(readStats(report, new Map())).toEqual({ rtt: 46, route: 'Relay', video: [] })
+  expect(readStats(report, new Map())).toEqual({ rtt: 46, availableMbps: 5.5, route: 'Relay', video: [] })
 })
 
 it('reads each video codec and the local outbound encoder', () => {
@@ -111,7 +111,7 @@ describe('sender quality tuning', () => {
     ])
   })
 
-  it('falls back to setting maxBitrate alone when full parameter tuning fails', async () => {
+  it('keeps the screen frame-rate target when full parameter tuning fails', async () => {
     let calls = 0
     let finalParams: RTCRtpSendParameters | undefined
     const sender = {
@@ -126,6 +126,7 @@ describe('sender quality tuning', () => {
     await tuneSender(sender, 'screen')
     expect(calls).toBe(2)
     expect(finalParams?.encodings[0].maxBitrate).toBe(20_000_000)
+    expect(finalParams?.encodings[0].maxFramerate).toBe(60)
   })
 
   it('scales cameras to 480p and 1 Mbps at 30 fps while presenting, then restores on stop', async () => {

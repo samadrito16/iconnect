@@ -16,6 +16,7 @@ export function StatsOverlay({ members, peers }: {
         <dl className="stats-metrics">
           <div><dt>Route</dt><dd>{stats?.route ?? unavailable}</dd></div>
           <div><dt>RTT</dt><dd>{stats?.rtt === undefined ? unavailable : `${Math.round(stats.rtt)} ms`}</dd></div>
+          <div><dt>Local upload estimate</dt><dd>{stats?.availableMbps === undefined ? unavailable : `${stats.availableMbps.toFixed(1)} Mbps`}</dd></div>
         </dl>
         {!stats?.video.length && <p>Waiting for video stats.</p>}
         {stats?.video.map(video => <div className="stats-stream" key={video.id}>
