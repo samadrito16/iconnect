@@ -91,7 +91,9 @@ For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.var
 3. Select **Copy diagnostics** in the Connection stats panel and paste the report into chat. If clipboard access is unavailable, select and copy the displayed report manually.
 4. Ask the viewer to do the same if the received picture is blurry. Select **Hide stats** to close the panel.
 
-Reports omit room links, participant names and network addresses. They include the current screen settings, selected route, RTT, path estimate, stream dimensions, FPS, bitrate, codec and available encoder and limitation information. Browser support varies, so some fields may be unavailable. The `stats=1` URL parameter also opens the panel.
+Reports omit room links, participant names and network addresses. They include the current screen settings, selected route, RTT, path estimate, stream dimensions, FPS, bitrate, codec and available encoder and limitation information. Open **ICE connection details** to see candidate types gathered, sent, received, applied or rejected, along with browser-reported direct and relay pair states. Failed direct types are grouped by local type, remote type and protocol when the browser exposes them. Errors include ICE server codes and candidate application error names without addresses or credentials. Browser support varies, and failed checks may be omitted from browser stats. The `stats=1` URL parameter also opens the panel.
+
+For a relay investigation, copy diagnostics from both devices while they are in the same call. The counters cover the current peer connection. Candidate counts can include multiple gathering rounds after an ICE restart.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
 ## Troubleshooting

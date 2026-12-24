@@ -1,5 +1,6 @@
 import type { CallSettings } from '../settings'
 import type { PeerView } from './peer'
+import { iceDiagnosticLines } from './iceDiagnostics'
 
 // Keep room links, participant names, addresses and identifiers out of shared reports.
 export function connectionReport(settings: CallSettings, peers: Array<PeerView | undefined>) {
@@ -15,6 +16,7 @@ export function connectionReport(settings: CallSettings, peers: Array<PeerView |
     lines.push(`Route: ${route ?? 'unavailable'}${relayTransport ? ` (${relayTransport})` : ''}`)
     lines.push(`RTT: ${rtt === undefined ? 'unavailable' : `${Math.round(rtt)} ms`}`)
     lines.push(`WebRTC path estimate: ${availableMbps === undefined ? 'unavailable' : `${availableMbps.toFixed(2)} Mbps`}`)
+    if (peer.stats.ice) lines.push(...iceDiagnosticLines(peer.stats.ice))
     for (const stream of video) {
       lines.push(`${stream.direction} ${stream.role ?? 'video'}`)
       lines.push(`  Resolution: ${stream.width && stream.height ? `${stream.width} x ${stream.height}` : 'unavailable'}`)

@@ -1,3 +1,5 @@
+import type { IceSnapshot } from './iceDiagnostics'
+
 export type VideoStat = {
   id: string; mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
   fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
@@ -10,7 +12,7 @@ export type VideoStat = {
   framesDropped?: number
 }
 export type ConnectionStats = {
-  rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; relayTransport?: string; video: VideoStat[]
+  rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; relayTransport?: string; video: VideoStat[]; ice?: IceSnapshot
 }
 export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
 

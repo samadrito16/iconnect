@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { CallSettings } from '../settings'
 import { connectionReport } from '../webrtc/diagnostics'
+import { iceDiagnosticLines } from '../webrtc/iceDiagnostics'
 import type { PeerView } from '../webrtc/peer'
 
 const roleLabels: Record<string, string> = { camera: 'camera', screen: 'screen' }
@@ -42,6 +43,10 @@ export function StatsOverlay({ members, peers, retry, settings }: {
           <div><dt>RTT</dt><dd>{stats?.rtt === undefined ? unavailable : `${Math.round(stats.rtt)} ms`}</dd></div>
           <div><dt>WebRTC path estimate</dt><dd>{stats?.availableMbps === undefined ? unavailable : `${stats.availableMbps.toFixed(2)} Mbps`}</dd></div>
         </dl>
+        {stats?.ice && <details className="stats-ice">
+          <summary>ICE connection details</summary>
+          <pre>{iceDiagnosticLines(stats.ice).join('\n')}</pre>
+        </details>}
         {slowRelay && <div className="stats-advice">
           <p>The browser reports high relay latency or low available bandwidth. Try another network or retry the connection.</p>
           <button type="button" onClick={() => retry(uid)}>Retry connection</button>

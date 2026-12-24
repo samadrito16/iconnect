@@ -299,6 +299,8 @@ body:has(.screen-share) { min-height: 0; }
 }
 .stats-advice button { color: #fff4e8; margin-top: 4px; }
 .stats-stream { margin-top: 5px; }
+.stats-ice { margin-top: 6px; }
+.stats-ice pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 .stats-metrics { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .stats-metrics div { display: flex; flex-wrap: wrap; column-gap: 4px; min-width: 0; }
 .call-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

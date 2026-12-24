@@ -10,9 +10,15 @@ import {
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
+import { candidateKind, candidateKindFromLine, IceDiagnostics } from './iceDiagnostics'
 
 export type PeerStatus = 'Connecting' | 'Connected' | 'Reconnecting' | 'Unavailable'
 export type MediaTracks = Partial<Record<MediaRole, MediaStreamTrack>>
+
+function errorName(error: unknown) {
+  const name = error instanceof Error || error instanceof DOMException ? error.name : ''
+  return ['OperationError', 'InvalidStateError', 'TypeError', 'SyntaxError', 'InvalidAccessError'].includes(name) ? name : 'failed'
+}
 
 export class Peer {
   private pc: RTCPeerConnection
@@ -43,6 +49,7 @@ export class Peer {
   private relayConfiguration = ''
   private retrying = false
   private localCandidates = 0
+  private ice = new IceDiagnostics()
   private stats: ConnectionStats = { video: [] }
   private status: PeerStatus = 'Connecting'
 
@@ -59,7 +66,10 @@ export class Peer {
     })
     this.channel = pairSignals(room, local, remote)
     this.polite = local.localeCompare(remote, 'en') > 0
-    this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.connectionError())
+    this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => {
+      this.ice.error('Signaling watch failed')
+      this.connectionError()
+    })
     this.pc.onnegotiationneeded = () => this.queue(async () => {
       if (this.pc.signalingState !== 'stable') return
       const generation = newRoom()
@@ -69,11 +79,19 @@ export class Peer {
     this.pc.onicecandidate = ({ candidate }) => {
       if (!candidate) return
       this.localCandidates += 1
+      const kind = candidateKind(candidate.type) === 'unknown'
+        ? candidateKindFromLine(candidate.candidate) : candidateKind(candidate.type)
+      this.ice.record('gathered', kind)
       this.queue(() => {
         const fragment = candidate.usernameFragment
         const generation = fragment ? this.iceGenerations.get(fragment) : this.localGeneration
         if (generation) this.send({ kind: 'candidate', generation, candidate: candidate.toJSON() })
+        else this.ice.record('unrouted', kind)
       })
+    }
+    this.pc.onicecandidateerror = event => {
+      const scheme = /^(stuns?|turns?):/i.exec(event.url ?? '')?.[1]?.toUpperCase() ?? 'ICE'
+      this.ice.error(`${scheme} ${event.errorCode}`)
     }
     this.pc.ontrack = () => this.publish()
     this.pc.onconnectionstatechange = () => this.connectionChanged()
@@ -85,7 +103,7 @@ export class Peer {
         const iceServers = withStun(servers)
         this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers })
         this.relayConfiguration = JSON.stringify(iceServers)
-      }).catch(() => {})
+      }).catch(() => { this.ice.error('TURN configuration unavailable') })
       this.renew = setInterval(() => this.renewRelay(), 60_000)
     }
     // Allow credential retrieval to finish before timing the initial ICE attempt.
@@ -194,6 +212,7 @@ export class Peer {
           iceServers = withStun(await this.relay.get())
         } catch {
           // Retry with the configured servers if fresh TURN credentials are unavailable.
+          this.ice.error('TURN credentials unavailable')
         }
       }
       this.queue(async () => {
@@ -213,8 +232,10 @@ export class Peer {
               this.relayConfiguration = signature
             } catch {
               // Continue with ICE restart if dynamic configuration update is rejected.
+              this.ice.error('TURN configuration rejected')
             }
           }
+          this.ice.restart()
           this.pc.restartIce()
           if (iceServers.length > stun.length && !this.renew) {
             this.renew = setInterval(() => this.renewRelay(), 60_000)
@@ -246,7 +267,25 @@ export class Peer {
   }
 
   private send(signal: Signal) {
-    void this.channel.send(signal).catch(() => this.connectionError())
+    const kind = signal.kind === 'candidate' ? candidateKindFromLine(signal.candidate.candidate) : undefined
+    void this.channel.send(signal).then(() => {
+      if (kind) this.ice.record('signaled', kind)
+    }).catch(() => {
+      if (kind) this.ice.record('sendFailed', kind)
+      this.ice.error('Signaling send failed')
+      this.connectionError()
+    })
+  }
+
+  private async addRemoteCandidate(candidate: RTCIceCandidateInit) {
+    const kind = candidateKindFromLine(candidate.candidate)
+    try {
+      await this.pc.addIceCandidate(candidate)
+      this.ice.record('applied', kind)
+    } catch (error) {
+      this.ice.record('rejected', kind)
+      this.ice.error(`Add candidate ${errorName(error)}`)
+    }
   }
 
   private async describe(generation: string) {
@@ -282,19 +321,24 @@ export class Peer {
   private async receive(signal: Signal) {
     const { generation } = signal
     if (signal.kind === 'candidate') {
+      const kind = candidateKindFromLine(signal.candidate.candidate)
+      this.ice.record('received', kind)
       const matchingUfrag = Boolean(
         this.pc.remoteDescription &&
         signal.candidate.usernameFragment &&
         this.remoteUfrags.has(signal.candidate.usernameFragment),
       )
       if (this.remoteGeneration === generation || matchingUfrag) {
-        await this.pc.addIceCandidate(signal.candidate).catch(() => {})
+        await this.addRemoteCandidate(signal.candidate)
         return
       }
-      if (this.ignored.has(generation)) return
-      if (this.candidates.size >= 8 && !this.candidates.has(generation)) return
+      if (this.ignored.has(generation) || (this.candidates.size >= 8 && !this.candidates.has(generation))) {
+        this.ice.record('ignored', kind)
+        return
+      }
       const queued = this.candidates.get(generation) ?? []
       if (queued.length < 64) queued.push(signal.candidate)
+      else this.ice.record('ignored', kind)
       this.candidates.set(generation, queued)
       return
     }
@@ -308,7 +352,12 @@ export class Peer {
     }
     if (offer && this.offerGeneration) this.ignore(this.offerGeneration)
     if (this.remoteGeneration && this.remoteGeneration !== generation) this.ignore(this.remoteGeneration)
-    await this.pc.setRemoteDescription(signal.description)
+    try {
+      await this.pc.setRemoteDescription(signal.description)
+    } catch (error) {
+      this.ice.error(`Remote description ${errorName(error)}`)
+      throw error
+    }
     if (this.closed) return
     const ufrags = new Set(
       Array.from((signal.description.sdp ?? '').matchAll(/^a=ice-ufrag:([^\r\n]+)$/gm), ([, ufrag]) => ufrag),
@@ -324,8 +373,8 @@ export class Peer {
       if (!relevant) continue
       for (const candidate of queued) {
         if (gen === generation || (candidate.usernameFragment && this.remoteUfrags.has(candidate.usernameFragment))) {
-          await this.pc.addIceCandidate(candidate).catch(() => {})
-        }
+          await this.addRemoteCandidate(candidate)
+        } else this.ice.record('ignored', candidateKindFromLine(candidate.candidate))
       }
       this.candidates.delete(gen)
     }
@@ -339,6 +388,7 @@ export class Peer {
   private ignore(generation: string) {
     this.ignored.add(generation)
     if (this.ignored.size > 32) this.ignored.delete(this.ignored.values().next().value!)
+    for (const candidate of this.candidates.get(generation) ?? []) this.ice.record('ignored', candidateKindFromLine(candidate.candidate))
     this.candidates.delete(generation)
   }
 
@@ -410,7 +460,9 @@ export class Peer {
   }
 
   private async sample() {
-    const next = readStats(await this.pc.getStats(), this.counters)
+    const statsReport = await this.pc.getStats()
+    const next = readStats(statsReport, this.counters)
+    next.ice = this.ice.snapshot(this.pc, statsReport)
     if (this.closed) return
     this.stats = next
     const receivedScreen = this.pc.getTransceivers().find(transceiver =>
@@ -462,9 +514,12 @@ export class Peer {
       if (signature !== this.relayConfiguration) {
         this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers: desired })
         this.relayConfiguration = signature
-        if (!this.isHealthy() || this.stats.route === 'Relay') this.pc.restartIce()
+        if (!this.isHealthy() || this.stats.route === 'Relay') {
+          this.ice.restart()
+          this.pc.restartIce()
+        }
       }
-    })).catch(() => {})
+    })).catch(() => { this.ice.error('TURN renewal unavailable') })
   }
 
   private setStatus(status: PeerStatus) {
