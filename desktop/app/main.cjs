@@ -145,10 +145,11 @@ function activePicker(event) {
 }
 
 function setupPicker() {
+  const supportsSystemAudio = process.platform === 'win32' || process.platform === 'darwin'
   ipcMain.handle('capture:list', event => {
     const { sources, audioRequested } = activePicker(event)
     return {
-      systemAudio: process.platform === 'win32' && audioRequested,
+      systemAudio: supportsSystemAudio && audioRequested,
       sources: sources.map(({ name, thumbnail }) => ({ name, thumbnail: thumbnail.isEmpty() ? '' : thumbnail.toDataURL() })),
     }
   })
@@ -158,7 +159,7 @@ function setupPicker() {
     const source = Number.isInteger(index) ? state.sources[index] : undefined
     if (source) {
       state.selection = { video: source }
-      if (includeAudio === true && process.platform === 'win32' && state.audioRequested) state.selection.audio = 'loopback'
+      if (includeAudio === true && supportsSystemAudio && state.audioRequested) state.selection.audio = 'loopback'
     }
     state.window.close()
   })

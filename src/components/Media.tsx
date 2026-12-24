@@ -38,6 +38,18 @@ export function RemoteAudio({ track, label }: { track: MediaStreamTrack; label: 
       element.srcObject = null
     }
   }, [track])
+  useEffect(() => {
+    if (!blocked) return
+    const unlock = () => {
+      void ref.current?.play().then(() => setBlocked(false)).catch(() => {})
+    }
+    window.addEventListener('pointerdown', unlock, { passive: true })
+    window.addEventListener('keydown', unlock, { passive: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('keydown', unlock)
+    }
+  }, [blocked])
   return <>
     <audio ref={ref} autoPlay />
     {blocked && <button className="play-media" onClick={() => void ref.current?.play().then(() => setBlocked(false)).catch(() => {})}>

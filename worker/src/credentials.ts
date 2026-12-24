@@ -1,3 +1,5 @@
+import { preferredTurnixRegion, type GeoPoint, type RegionChoice } from './regions'
+
 const ttlSeconds = 3600
 
 export class TurnixError extends Error {
@@ -6,7 +8,7 @@ export class TurnixError extends Error {
   }
 }
 
-export async function issueCredentials(token: string, context: { source: string; room: string; uid: string }) {
+export async function issueCredentials(token: string, context: { source: string; room: string; uid: string; location?: GeoPoint }) {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
@@ -14,17 +16,27 @@ export async function issueCredentials(token: string, context: { source: string;
   if (context.source !== 'unknown' && /^[0-9a-fA-F:.]+$/.test(context.source)) {
     headers['X-TURN-CLIENT-IP'] = context.source
   }
-  const response = await fetch('https://turnix.io/api/v1/credentials/ice', {
+  let routing: RegionChoice = context.location
+    ? await preferredTurnixRegion(token, context.location) : { status: 'no-location' }
+  const region = routing.region
+  const requestCredentials = (preferredRegion?: string) => fetch('https://turnix.io/api/v1/credentials/ice', {
     method: 'POST',
     headers,
     body: JSON.stringify({
       ttl: ttlSeconds,
       room: context.room,
+      ...(preferredRegion ? { preferred_region: preferredRegion } : {}),
       ...(/^[A-Za-z0-9_-]{1,64}$/.test(context.uid) ? { initiator_client: context.uid } : {}),
     }),
     redirect: 'manual',
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(preferredRegion ? 4000 : 6000),
   })
+  let response = await requestCredentials(region)
+  if (region && response.status === 422) {
+    await response.body?.cancel().catch(() => {})
+    response = await requestCredentials()
+    routing = { status: 'provider-fallback', region }
+  }
   if (!response.ok) throw new TurnixError(response.status)
   const body = await response.json() as { iceServers?: RTCIceServer[]; expiresAt?: string }
   const expiresAt = Date.parse(body.expiresAt ?? '')
@@ -43,5 +55,5 @@ export async function issueCredentials(token: string, context: { source: string;
     iceServers.push(turn ? { urls, username: server.username, credential: server.credential } : { urls })
   }
   if (!hasTurn) throw new TurnixError(502)
-  return { iceServers, expiresAt }
+  return { iceServers, expiresAt, routing }
 }

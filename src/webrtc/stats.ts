@@ -10,11 +10,13 @@ export type VideoStat = {
   }
   packetLossPercent?: number
   framesDropped?: number
+  framesDroppedDelta?: number
+  bytesReceived?: number
 }
 export type ConnectionStats = {
   rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; relayTransport?: string; video: VideoStat[]; ice?: IceSnapshot
 }
-export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
+export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number; dropped?: number }
 
 export function bitrate(current: Counter, previous?: Counter) {
   if (!previous || current.time <= previous.time || current.bytes < previous.bytes) return
@@ -50,6 +52,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       frames: outbound ? stat.framesEncoded : stat.framesDecoded,
       lost: outbound ? remote?.packetsLost : stat.packetsLost,
       packets: outbound ? stat.packetsSent : stat.packetsReceived,
+      dropped: !outbound && typeof stat.framesDropped === 'number' ? stat.framesDropped : undefined,
     }
     const prior = previous.get(stat.id)
     current.set(stat.id, counter)
@@ -62,6 +65,9 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
     const packets = counter.packets !== undefined && prior?.packets !== undefined ? counter.packets - prior.packets : undefined
     const receivedTotal = lost !== undefined && packets !== undefined ? lost + packets : 0
     const fractionLost = outbound ? remote?.fractionLost : lost !== undefined && lost >= 0 && receivedTotal > 0 ? lost / receivedTotal : undefined
+    const droppedDelta = counter.dropped !== undefined && prior?.dropped !== undefined && counter.dropped >= prior.dropped
+      ? counter.dropped - prior.dropped
+      : undefined
     result.video.push({
       id: stat.id,
       mid: stat.mid,
@@ -74,7 +80,9 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       encoder: outbound ? stat.encoderImplementation : undefined,
       capture: source ? { width: source.width, height: source.height, fps: source.framesPerSecond } : undefined,
       packetLossPercent: typeof fractionLost === 'number' && fractionLost >= 0 && fractionLost <= 1 ? fractionLost * 100 : undefined,
-      framesDropped: !outbound && typeof stat.framesDropped === 'number' ? stat.framesDropped : undefined,
+      framesDropped: counter.dropped,
+      framesDroppedDelta: droppedDelta,
+      bytesReceived: !outbound && typeof stat.bytesReceived === 'number' ? stat.bytesReceived : undefined,
       limited: Boolean(limitation),
       limitation,
     })

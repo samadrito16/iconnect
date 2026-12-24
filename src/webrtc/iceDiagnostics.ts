@@ -1,3 +1,5 @@
+import type { TurnRouting } from './ice'
+
 type CandidateKind = 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown'
 type CandidateCounts = Record<CandidateKind, number>
 type PairState = 'frozen' | 'waiting' | 'in-progress' | 'failed' | 'succeeded' | 'unknown'
@@ -32,6 +34,7 @@ export type IceSnapshot = {
   gathering: string; connection: string; signaling: string
   turn?: 'not configured' | 'waiting for direct connection' | 'enabled' | 'unavailable'
   turnRegion?: string
+  turnRouting?: TurnRouting
   candidates: Record<CandidateStage, CandidateCounts>
   localStats: CandidateCounts; remoteStats: CandidateCounts
   directPairs: PairCounts; relayPairs: PairCounts
@@ -119,6 +122,7 @@ export function iceDiagnosticLines(ice: IceSnapshot) {
   ]
   if (ice.turn) lines.push(`ICE TURN: ${ice.turn}`)
   if (ice.turnRegion) lines.push(`Configured Turnix region: ${ice.turnRegion}`)
+  if (ice.turnRouting) lines.push(`TURN routing: ${ice.turnRouting.status}${ice.turnRouting.region ? ` (${ice.turnRouting.region})` : ''}`)
   if (ice.selected) lines.push(`ICE selected checks: requests=${ice.selected.requestsSent ?? 'unavailable'}, responses=${ice.selected.responsesReceived ?? 'unavailable'}`)
   for (const [stage, values] of Object.entries(ice.candidates)) lines.push(`ICE candidates ${stage}: ${counts(values)}`)
   lines.push(`ICE stats local: ${counts(ice.localStats)}`, `ICE stats remote: ${counts(ice.remoteStats)}`)

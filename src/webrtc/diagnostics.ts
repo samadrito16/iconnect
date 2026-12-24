@@ -26,7 +26,7 @@ export function connectionReport(settings: CallSettings, peers: Array<PeerView |
       if (stream.direction === 'Sent') lines.push(`  Encoder: ${stream.encoder ?? 'unavailable'}`)
       if (stream.limitation) lines.push(`  WebRTC limit: ${stream.limitation}`)
       if (stream.packetLossPercent !== undefined) lines.push(`  Packet loss: ${stream.packetLossPercent.toFixed(1)}%`)
-      if (stream.framesDropped !== undefined) lines.push(`  Dropped frames (total): ${stream.framesDropped}`)
+      if (stream.framesDropped !== undefined) lines.push(`  Dropped frames (total): ${stream.framesDropped}${stream.framesDroppedDelta ? ` (+${stream.framesDroppedDelta} last 2s)` : ''}`)
       if (stream.capture) lines.push(`  Capture: ${stream.capture.width && stream.capture.height ? `${stream.capture.width} x ${stream.capture.height}` : 'unavailable'}${stream.capture.fps === undefined ? '' : ` at ${stream.capture.fps.toFixed(1)} fps`}`)
       if (stream.sendSettings) {
         const target = stream.sendSettings

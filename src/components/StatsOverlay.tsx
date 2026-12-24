@@ -76,8 +76,9 @@ export function StatsOverlay({ members, peers, retry, settings }: {
             {video.sendSettings && <div><dt>Sender target</dt><dd>{video.sendSettings.maxFps ?? unavailable} fps · {video.sendSettings.maxMbps ?? unavailable} Mbps</dd></div>}
             {video.sendSettings?.scale !== undefined && <div><dt>Resolution scale</dt><dd>{video.sendSettings.scale.toFixed(2)}×</dd></div>}
             {video.packetLossPercent !== undefined && <div><dt>Packet loss</dt><dd>{video.packetLossPercent.toFixed(1)}%</dd></div>}
-            {video.framesDropped !== undefined && <div><dt>Dropped frames</dt><dd>{video.framesDropped}</dd></div>}
-            {video.limitation && <div><dt>Limit</dt><dd>{video.limitation === 'cpu' ? 'CPU' : video.limitation === 'bandwidth' ? 'Bandwidth' : 'Other'}</dd></div>}
+            {video.framesDropped !== undefined && <div><dt>Dropped frames (total)</dt><dd>{video.framesDropped}{video.framesDroppedDelta ? ` (+${video.framesDroppedDelta} / 2s)` : ''}</dd></div>}
+            {video.limitation ? <div><dt>Limit</dt><dd>{video.limitation === 'cpu' ? 'CPU' : video.limitation === 'bandwidth' ? 'Bandwidth' : 'Other'}</dd></div>
+              : video.direction === 'Received' && video.role === 'screen' ? <div><dt>Limit</dt><dd>Measured on sender</dd></div> : null}
           </dl>
         </div>)}
       </section>

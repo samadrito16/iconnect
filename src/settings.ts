@@ -1,4 +1,4 @@
-export type ScreenResolution = 'auto' | 'native' | '1080p' | '1440p' | 'macbook' | '4k'
+export type ScreenResolution = 'auto' | '720p' | '1080p'
 export type CameraResolution = '480p' | '720p' | '1080p'
 export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
 export type FpsLimit = 'auto' | 15 | 30 | 60
@@ -8,7 +8,7 @@ export type AudioQuality = 'voice' | 'music'
 export type CallSettings = {
   screenResolution: ScreenResolution
   screenFps: FpsLimit
-  screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000 | 20_000_000 | 30_000_000
+  screenBitrate: 1_500_000 | 2_500_000 | 4_000_000 | 6_000_000 | 8_000_000 | 10_000_000
   cameraResolution: CameraResolution
   cameraFps: FpsLimit
   cameraBitrate: 1_000_000 | 2_500_000 | 5_000_000 | 10_000_000
@@ -24,7 +24,7 @@ export type CallSettings = {
 export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
   screenFps: 'auto',
-  screenBitrate: 20_000_000,
+  screenBitrate: 4_000_000,
   cameraResolution: '1080p',
   cameraFps: 'auto',
   cameraBitrate: 10_000_000,
@@ -37,23 +37,22 @@ export const DEFAULT_SETTINGS: CallSettings = {
   showStats: false,
 }
 
-export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
+export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v2'
+const LEGACY_SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
 
-const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '1080p', '1440p', 'macbook', '4k']
+const screenResolutions: readonly ScreenResolution[] = ['auto', '720p', '1080p']
 const screenSizes = {
+  '720p': { width: 1280, height: 720 },
   '1080p': { width: 1920, height: 1080 },
-  '1440p': { width: 2560, height: 1440 },
-  macbook: { width: 2560, height: 1600 },
-  '4k': { width: 3840, height: 2160 },
 } as const
 
 export function screenTargetSize(resolution: ScreenResolution) {
-  return resolution === 'auto' || resolution === 'native' ? undefined : screenSizes[resolution]
+  return resolution === 'auto' ? undefined : screenSizes[resolution]
 }
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
 const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
 const fpsLimits: readonly FpsLimit[] = ['auto', 15, 30, 60]
-const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000, 20_000_000, 30_000_000] as const
+const screenBitrates = [1_500_000, 2_500_000, 4_000_000, 6_000_000, 8_000_000, 10_000_000] as const
 const cameraBitrates = [1_000_000, 2_500_000, 5_000_000, 10_000_000] as const
 const videoCodecs: readonly VideoCodecPreference[] = ['auto', 'H264', 'VP9', 'AV1']
 const audioQualities: readonly AudioQuality[] = ['voice', 'music']
@@ -91,7 +90,16 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'>): CallSettings {
   if (!target) return { ...DEFAULT_SETTINGS }
   try {
     const saved = target.getItem(SETTINGS_STORAGE_KEY)
-    return saved ? sanitizeSettings(JSON.parse(saved)) : { ...DEFAULT_SETTINGS }
+    if (saved) return sanitizeSettings(JSON.parse(saved))
+    const legacy = target.getItem(LEGACY_SETTINGS_STORAGE_KEY)
+    if (!legacy) return { ...DEFAULT_SETTINGS }
+    const parsed = JSON.parse(legacy)
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_SETTINGS }
+    return sanitizeSettings({
+      ...(parsed as Record<string, unknown>),
+      screenResolution: DEFAULT_SETTINGS.screenResolution,
+      screenBitrate: DEFAULT_SETTINGS.screenBitrate,
+    })
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
