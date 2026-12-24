@@ -81,7 +81,8 @@ For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.var
 
 - Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
 - Select **Share screen** to pick a tab, window, or display. Your camera stays separate. Shared audio depends on the selected source and browser. Phones can watch the screen and may lack the browser capability to present.
-- The app requests 1080p at 30 FPS and caps each video sender at 3.5 Mbps where supported. Four participants can require up to 21 Mbps of presenter upload before audio and overhead. Browsers and hardware determine the delivered resolution. The app reduces frame rate first when possible and recovers quality as conditions improve.
+- Screen sharing targets 60 FPS by default with a 20 Mbps maximum per peer. In **Settings → Screen sharing**, choose **Native (source size)** for sharper text, or select a fixed resolution, frame rate and bitrate. Higher settings need more upload bandwidth and encoding capacity. A four-person room can send the screen to three peers.
+- Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. Quality can take time to improve after a call starts. Open `?stats=1` to compare sent and received resolution, FPS, bitrate, codec and route. Some browsers require stopping and restarting screen sharing to apply capture changes.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
 ## Troubleshooting

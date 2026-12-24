@@ -47,10 +47,23 @@ export class CallSession {
 
   updateSettings(settings: CallSettings) {
     if (this.closed) return
+    const previous = this.settings
     this.settings = settings
-    applyTrackConstraints(this.local, settings, 'camera')
-    applyTrackConstraints(this.local, settings, 'mic')
-    applyTrackConstraints(this.view.screen, settings, 'screen')
+    if (previous.cameraResolution !== settings.cameraResolution || previous.cameraFps !== settings.cameraFps) {
+      void applyTrackConstraints(this.local, settings, 'camera')
+    }
+    if (previous.echoCancellation !== settings.echoCancellation || previous.noiseSuppression !== settings.noiseSuppression ||
+        previous.autoGainControl !== settings.autoGainControl) {
+      void applyTrackConstraints(this.local, settings, 'mic')
+    }
+    if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps) {
+      const screen = this.view.screen
+      void applyTrackConstraints(screen, settings, 'screen').then(applied => {
+        if (!applied && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
+          this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
+        }
+      })
+    }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
   }
 

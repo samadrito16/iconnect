@@ -66,13 +66,14 @@ it('reads each video codec and the local outbound encoder', () => {
   const report = new Map<string, object>([
     ['vp8', { type: 'codec', mimeType: 'video/VP8' }],
     ['h264', { type: 'codec', mimeType: 'video/H264' }],
-    ['out', { id: 'out', type: 'outbound-rtp', kind: 'video', codecId: 'vp8', encoderImplementation: 'libvpx' }],
+    ['source', { type: 'media-source', width: 1920, height: 1080, framesPerSecond: 60 }],
+    ['out', { id: 'out', type: 'outbound-rtp', kind: 'video', codecId: 'vp8', encoderImplementation: 'libvpx', mediaSourceId: 'source' }],
     ['in', { id: 'in', type: 'inbound-rtp', kind: 'video', codecId: 'h264' }],
     ['missing', { id: 'missing', type: 'outbound-rtp', kind: 'video', codecId: 'unknown' }],
   ]) as RTCStatsReport
   const { video } = readStats(report, new Map())
   expect(video).toMatchObject([
-    { direction: 'Sent', codec: 'video/VP8', encoder: 'libvpx' },
+    { direction: 'Sent', codec: 'video/VP8', encoder: 'libvpx', capture: { width: 1920, height: 1080, fps: 60 } },
     { direction: 'Received', codec: 'video/H264', encoder: undefined },
     { direction: 'Sent', codec: undefined, encoder: undefined },
   ])
@@ -88,13 +89,13 @@ describe('screen capture constraints', () => {
     expect(screenConstraints({ platform: 'Win32', width: 1920, height: 1200 })).toEqual(standardScreenConstraints)
     expect(screenConstraints({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', width: 430, height: 932 })).toEqual(standardScreenConstraints)
     expect(screenConstraints({})).toEqual(standardScreenConstraints)
-    expect(standardScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30, max: 60 } })
-    expect(macbookScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 30, max: 60 } })
+    expect(standardScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 } })
+    expect(macbookScreenConstraints).toEqual({ width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 } })
   })
 })
 
 describe('sender quality tuning', () => {
-  it('configures video preferences without setting a sender FPS or resolution cap', async () => {
+  it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
     expect(MAX_VIDEO_BITRATE).toBe(10_000_000)
     const applied: RTCRtpSendParameters[] = []
     const sender = {
@@ -106,7 +107,7 @@ describe('sender quality tuning', () => {
     await tuneSender(sender, 'screen')
     expect(applied.map(({ encodings, degradationPreference }) => ({ encodings, degradationPreference }))).toEqual([
       { encodings: [{ maxBitrate: 10_000_000 }], degradationPreference: 'balanced' },
-      { encodings: [{ maxBitrate: 10_000_000 }], degradationPreference: 'maintain-resolution' },
+      { encodings: [{ maxBitrate: 20_000_000, maxFramerate: 60 }], degradationPreference: 'maintain-framerate' },
     ])
   })
 
@@ -124,7 +125,7 @@ describe('sender quality tuning', () => {
 
     await tuneSender(sender, 'screen')
     expect(calls).toBe(2)
-    expect(finalParams?.encodings[0].maxBitrate).toBe(10_000_000)
+    expect(finalParams?.encodings[0].maxBitrate).toBe(20_000_000)
   })
 
   it('scales cameras to 480p and 1 Mbps at 30 fps while presenting, then restores on stop', async () => {
@@ -163,7 +164,10 @@ describe('sender quality tuning', () => {
       setParameters: async (params: RTCRtpSendParameters) => { screenParams = structuredClone(params) },
     } as unknown as RTCRtpSender
     await tuneSender(screenSender, 'screen', true)
-    expect(screenParams.encodings[0]).toEqual({ maxBitrate: MAX_VIDEO_BITRATE })
+    expect(screenParams.encodings[0]).toEqual({ maxBitrate: 20_000_000, maxFramerate: 60 })
+    expect(screenParams.degradationPreference).toBe('maintain-framerate')
+    await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenFps: 30 })
+    expect(screenParams.encodings[0].maxFramerate).toBe(30)
     expect(screenParams.degradationPreference).toBe('maintain-resolution')
   })
 
@@ -248,6 +252,9 @@ describe('call settings and live constraints', () => {
     expect(screenConstraints({ platform: 'MacIntel', width: 1512, height: 982 }, settings)).toEqual({
       width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 60, max: 60 },
     })
+    expect(screenConstraints({}, { ...settings, screenResolution: 'native' })).toEqual({
+      frameRate: { ideal: 60, max: 60 },
+    })
 
     const applied: MediaTrackConstraints[] = []
     const liveTrack = {
@@ -300,7 +307,8 @@ describe('call settings and live constraints', () => {
     expect(camParams.encodings[0]).toEqual({ maxBitrate: 5_000_000, scaleResolutionDownBy: 1 })
     expect(camParams.degradationPreference).toBe('balanced')
 
-    expect(codecPreferenceFor('screen', 'auto')).toEqual(SCREEN_CODECS)
+    expect(codecPreferenceFor('screen', 'auto')).toEqual(CAMERA_CODECS)
+    expect(codecPreferenceFor('screen', 'auto', 30)).toEqual(SCREEN_CODECS)
     expect(codecPreferenceFor('camera', 'auto')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('screen', 'H264')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('camera', 'AV1')[0]).toBe('video/AV1')

@@ -51,6 +51,28 @@ function hasFrames(page: Page, label: string) {
   ), { timeout: 12_000 }).toBe(true)
 }
 
+test('in-call settings keep focus while connection stats update', async ({ browser, baseURL }) => {
+  const first = await guest(browser, 'Alex', baseURL!, true)
+  await connect(first, 'Create room')
+  const second = await guest(browser, 'Bryn', first.url(), true)
+  await connect(second)
+  await hasFrames(first, 'Bryn camera')
+
+  await first.getByRole('button', { name: 'Settings' }).click()
+  const dialog = first.getByRole('dialog', { name: 'Call & media settings' })
+  const fps = dialog.getByRole('group', { name: 'Screen sharing' }).getByLabel('Frame rate')
+  await fps.focus()
+  // Peer stats refresh every two seconds while the call is active.
+  await first.waitForTimeout(3200)
+  await expect(fps).toBeFocused()
+  await fps.selectOption('60')
+  await expect(dialog).toBeVisible()
+  await expect(fps).toHaveValue('60')
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await first.getByRole('button', { name: 'Settings' }).click()
+  await expect(fps).toHaveValue('60')
+})
+
 test('device menus support keyboard and pointer selection', async ({ browser, baseURL }) => {
   const page = await guest(browser, 'Alex', baseURL!, true)
   await expect(page.getByRole('button', { name: 'Appearance' })).toHaveCount(0)

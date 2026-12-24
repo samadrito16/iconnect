@@ -8,7 +8,8 @@ import {
 type Option<T extends string | number> = { value: T; label: string }
 
 const screenResolutionOptions: Option<ScreenResolution>[] = [
-  { value: 'auto', label: 'Auto (2K / MacBook)' },
+  { value: 'auto', label: 'Auto (1440p / MacBook)' },
+  { value: 'native', label: 'Native (source size)' },
   { value: '1080p', label: '1080p (1920 × 1080)' },
   { value: '1440p', label: '1440p (2560 × 1440)' },
   { value: 'macbook', label: 'MacBook (2560 × 1600)' },
@@ -22,11 +23,18 @@ const fpsOptions: Option<FpsLimit>[] = [
   { value: 60, label: '60 fps' },
 ]
 
+const screenFpsOptions: Option<FpsLimit>[] = [
+  { value: 'auto', label: 'Auto (target 60 fps)' },
+  ...fpsOptions.filter(option => option.value !== 'auto'),
+]
+
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
   { value: 3_500_000, label: '3.5 Mbps' },
   { value: 6_000_000, label: '6 Mbps' },
-  { value: 10_000_000, label: '10 Mbps (Default)' },
+  { value: 10_000_000, label: '10 Mbps' },
   { value: 15_000_000, label: '15 Mbps' },
+  { value: 20_000_000, label: '20 Mbps (Default)' },
+  { value: 30_000_000, label: '30 Mbps' },
 ]
 
 const cameraResolutionOptions: Option<CameraResolution>[] = [
@@ -55,7 +63,7 @@ const audioQualityOptions: Option<AudioQuality>[] = [
 ]
 
 const codecOptions: Option<VideoCodecPreference>[] = [
-  { value: 'auto', label: 'Auto (H.264 cam, VP9 screen)' },
+  { value: 'auto', label: 'Auto (H.264 for high FPS)' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
@@ -132,7 +140,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
           <legend>Screen sharing</legend>
           <SelectRow label="Resolution" value={settings.screenResolution} options={screenResolutionOptions}
             onChange={value => set('screenResolution', value)} />
-          <SelectRow label="Frame rate" value={settings.screenFps} options={fpsOptions} numeric
+          <SelectRow label="Frame rate" value={settings.screenFps} options={screenFpsOptions} numeric
             onChange={value => set('screenFps', value)} />
           <SelectRow label="Max bitrate" value={settings.screenBitrate} options={screenBitrateOptions} numeric
             onChange={value => set('screenBitrate', value)} />

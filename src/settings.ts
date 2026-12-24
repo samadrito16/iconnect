@@ -1,4 +1,4 @@
-export type ScreenResolution = 'auto' | '1080p' | '1440p' | 'macbook' | '4k'
+export type ScreenResolution = 'auto' | 'native' | '1080p' | '1440p' | 'macbook' | '4k'
 export type CameraResolution = '480p' | '720p' | '1080p'
 export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
 export type FpsLimit = 'auto' | 15 | 30 | 60
@@ -8,7 +8,7 @@ export type AudioQuality = 'voice' | 'music'
 export type CallSettings = {
   screenResolution: ScreenResolution
   screenFps: FpsLimit
-  screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000
+  screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000 | 20_000_000 | 30_000_000
   cameraResolution: CameraResolution
   cameraFps: FpsLimit
   cameraBitrate: 1_000_000 | 2_500_000 | 5_000_000 | 10_000_000
@@ -24,7 +24,7 @@ export type CallSettings = {
 export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
   screenFps: 'auto',
-  screenBitrate: 10_000_000,
+  screenBitrate: 20_000_000,
   cameraResolution: '1080p',
   cameraFps: 'auto',
   cameraBitrate: 10_000_000,
@@ -39,11 +39,11 @@ export const DEFAULT_SETTINGS: CallSettings = {
 
 export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
 
-const screenResolutions: readonly ScreenResolution[] = ['auto', '1080p', '1440p', 'macbook', '4k']
+const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '1080p', '1440p', 'macbook', '4k']
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
 const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
 const fpsLimits: readonly FpsLimit[] = ['auto', 15, 30, 60]
-const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000] as const
+const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000, 20_000_000, 30_000_000] as const
 const cameraBitrates = [1_000_000, 2_500_000, 5_000_000, 10_000_000] as const
 const videoCodecs: readonly VideoCodecPreference[] = ['auto', 'H264', 'VP9', 'AV1']
 const audioQualities: readonly AudioQuality[] = ['voice', 'music']

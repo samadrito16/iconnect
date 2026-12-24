@@ -6,7 +6,7 @@ const cameraSizes: Record<CameraResolution, { width: number; height: number }> =
   '1080p': { width: 1920, height: 1080 },
 }
 
-const screenSizes: Record<Exclude<ScreenResolution, 'auto'>, { width: number; height: number }> = {
+const screenSizes: Record<Exclude<ScreenResolution, 'auto' | 'native'>, { width: number; height: number }> = {
   '1080p': { width: 1920, height: 1080 },
   '1440p': { width: 2560, height: 1440 },
   macbook: { width: 2560, height: 1600 },
@@ -41,10 +41,14 @@ export function captureInput(kind: 'video' | 'audio', deviceId?: string, setting
 }
 
 export const standardScreenConstraints: MediaTrackConstraints = {
-  width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30, max: 60 },
+  width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 },
 }
 export const macbookScreenConstraints: MediaTrackConstraints = {
-  width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 30, max: 60 },
+  width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 },
+}
+
+export function screenContentHint(settings: CallSettings): 'motion' | 'detail' {
+  return settings.screenFps === 'auto' || settings.screenFps === 60 ? 'motion' : 'detail'
 }
 
 export type ScreenEnvironment = {
@@ -63,7 +67,8 @@ function isMacOS(env: ScreenEnvironment) {
 
 /** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
-  const frameRate = fpsConstraint(settings.screenFps)
+  const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
+  if (settings.screenResolution === 'native') return { frameRate }
   if (settings.screenResolution !== 'auto') {
     const { width, height } = screenSizes[settings.screenResolution]
     return { width: { ideal: width }, height: { ideal: height }, frameRate }
@@ -90,7 +95,7 @@ export async function captureScreen(settings: CallSettings = DEFAULT_SETTINGS) {
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
   })
   const [video] = stream.getVideoTracks()
-  if (video && 'contentHint' in video) video.contentHint = 'detail'
+  if (video && 'contentHint' in video) video.contentHint = screenContentHint(settings)
   const [audio] = stream.getAudioTracks()
   if (audio && 'contentHint' in audio) audio.contentHint = 'music'
   return stream
@@ -101,18 +106,18 @@ export function applyTrackConstraints(
   settings: CallSettings,
   kind: 'camera' | 'mic' | 'screen',
 ) {
-  if (!stream) return
+  if (!stream) return Promise.resolve(true)
   const tracks = kind === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks()
   const constraints = kind === 'mic'
     ? micConstraintsFor(settings)
     : kind === 'camera'
       ? cameraConstraintsFor(settings)
       : screenConstraints(undefined, settings)
-  for (const track of tracks) {
-    if (track.readyState === 'live' && typeof track.applyConstraints === 'function') {
-      void track.applyConstraints(constraints).catch(() => {})
-    }
-  }
+  return Promise.all(tracks.filter(track => track.readyState === 'live').map(async track => {
+    if (kind === 'screen' && 'contentHint' in track) track.contentHint = screenContentHint(settings)
+    if (typeof track.applyConstraints !== 'function') return false
+    try { await track.applyConstraints(constraints); return true } catch { return false }
+  })).then(results => results.every(Boolean))
 }
 
 export const stopTracks = (stream?: MediaStream) => stream?.getTracks().forEach(track => track.stop())

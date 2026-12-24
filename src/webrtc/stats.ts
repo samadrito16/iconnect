@@ -2,6 +2,7 @@ export type VideoStat = {
   id: string; mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
   fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
   limitation?: 'cpu' | 'bandwidth'
+  capture?: { width?: number; height?: number; fps?: number }
 }
 export type ConnectionStats = { rtt?: number; route?: 'Direct' | 'Relay'; video: VideoStat[] }
 export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
@@ -30,6 +31,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
     if (stat.type !== 'outbound-rtp' && stat.type !== 'inbound-rtp') return
     const outbound = stat.type === 'outbound-rtp'
     const codec = stat.codecId ? report.get(stat.codecId)?.mimeType : undefined
+    const source = outbound && stat.mediaSourceId ? report.get(stat.mediaSourceId) : undefined
     const remote = outbound && stat.remoteId ? report.get(stat.remoteId) : undefined
     const counter: Counter = {
       bytes: outbound ? stat.bytesSent : stat.bytesReceived,
@@ -58,6 +60,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       mbps: bitrate(counter, prior),
       codec,
       encoder: outbound ? stat.encoderImplementation : undefined,
+      capture: source ? { width: source.width, height: source.height, fps: source.framesPerSecond } : undefined,
       limited: Boolean(limitation),
       limitation,
     })

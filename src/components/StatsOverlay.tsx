@@ -21,6 +21,10 @@ export function StatsOverlay({ members, peers }: {
         {stats?.video.map(video => <div className="stats-stream" key={video.id}>
           <h3>{video.direction} {roleLabels[video.role ?? ''] ?? 'video'}</h3>
           <dl className="stats-metrics">
+            {video.capture && <div><dt>Capture</dt><dd>
+              {video.capture.width && video.capture.height ? `${video.capture.width} × ${video.capture.height}` : unavailable}
+              {video.capture.fps === undefined ? '' : ` · ${video.capture.fps.toFixed(1)} fps`}
+            </dd></div>}
             <div><dt>Resolution</dt><dd>{video.width && video.height ? `${video.width} × ${video.height}` : unavailable}</dd></div>
             <div><dt>FPS</dt><dd>{video.fps?.toFixed(1) ?? unavailable}</dd></div>
             <div><dt>Bitrate</dt><dd>{video.mbps === undefined ? unavailable : `${video.mbps.toFixed(2)} Mbps`}</dd></div>

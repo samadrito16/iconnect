@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
 import { Lobby } from './screens/Lobby'
 import { CallRoom } from './screens/CallRoom'
@@ -40,10 +40,10 @@ export default function App() {
     active.current?.updateSettings(next)
   }
 
-  function closeSettings() {
+  const closeSettings = useCallback(() => {
     setSettingsOpen(false)
     settingsTrigger.current?.focus()
-  }
+  }, [])
 
   function join(id: string, name: string, local: MediaStream) {
     if (active.current) return

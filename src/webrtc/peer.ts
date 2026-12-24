@@ -117,7 +117,7 @@ export class Peer {
         if (desired) {
           const transceiver = this.pc.addTransceiver(desired, { direction: 'sendrecv' })
           if (role === 'camera' || role === 'screen') {
-            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))
+            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenFps))
           }
           this.senders.set(role, transceiver)
         }
@@ -142,10 +142,16 @@ export class Peer {
   }
 
   updateSettings(settings: CallSettings) {
-    const codecChanged = this.settings.videoCodec !== settings.videoCodec
+    const previous = this.settings
+    const codecChanged = this.settings.videoCodec !== settings.videoCodec ||
+      (settings.videoCodec === 'auto' && this.settings.screenFps !== settings.screenFps)
+    const senderChanged = previous.cameraBitrate !== settings.cameraBitrate ||
+      previous.screenBitrate !== settings.screenBitrate || previous.screenFps !== settings.screenFps ||
+      previous.presentingCameraHeight !== settings.presentingCameraHeight || previous.audioQuality !== settings.audioQuality
     this.settings = settings
+    if (!codecChanged && !senderChanged) return
     this.queue(async () => {
-      await this.configureSenders()
+      if (senderChanged) await this.configureSenders()
       if (!codecChanged || this.closed) return
       if (this.pc.signalingState === 'stable') await this.renegotiateCodecs()
       else this.pendingCodecRenegotiation = true
@@ -375,7 +381,7 @@ export class Peer {
     let applied = false
     for (const role of ['camera', 'screen'] as const) {
       const transceiver = this.senders.get(role)
-      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))) {
+      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenFps))) {
         applied = true
       }
     }

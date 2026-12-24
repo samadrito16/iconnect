@@ -1,5 +1,5 @@
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings,
+  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings, type FpsLimit,
   type PresentingCameraHeight, type VideoCodecPreference,
 } from '../settings'
 
@@ -14,11 +14,12 @@ export const SCREEN_CODECS = ['video/VP9', 'video/AV1', 'video/H264', 'video/VP8
 export const AV1_CODECS = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'] as const
 const HELPER_CODECS = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03'])
 
-export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference) {
+export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference, screenFps: FpsLimit = 'auto') {
   if (codec === 'H264') return CAMERA_CODECS
   if (codec === 'VP9') return SCREEN_CODECS
   if (codec === 'AV1') return AV1_CODECS
-  return role === 'camera' ? CAMERA_CODECS : SCREEN_CODECS
+  if (role === 'camera') return CAMERA_CODECS
+  return screenFps === 'auto' || screenFps === 60 ? CAMERA_CODECS : SCREEN_CODECS
 }
 
 export function orderVideoCodecs(codecs: ReadonlyArray<RTCRtpCodec>, preference: readonly string[]): RTCRtpCodec[] {
@@ -102,7 +103,10 @@ export async function tuneSender(
       : settings.cameraBitrate
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
-    if (throttledCamera) {
+    if (role === 'screen') {
+      encoding.maxFramerate = settings.screenFps === 'auto' ? 60 : settings.screenFps
+      if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
+    } else if (throttledCamera) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
       encoding.scaleResolutionDownBy = presentingCameraScale(sender.track, settings.presentingCameraHeight)
     } else {
@@ -110,7 +114,10 @@ export async function tuneSender(
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
     }
   }
-  parameters.degradationPreference = role === 'screen' || throttledCamera ? 'maintain-resolution' : 'balanced'
+  const highScreenFps = settings.screenFps === 'auto' || settings.screenFps === 60
+  parameters.degradationPreference = role === 'screen'
+    ? highScreenFps ? 'maintain-framerate' : 'maintain-resolution'
+    : throttledCamera ? 'maintain-resolution' : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {
     // Some engines support a bitrate cap even when other controls are unavailable.
