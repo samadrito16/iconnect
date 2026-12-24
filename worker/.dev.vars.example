@@ -1,1 +1,4 @@
+TURN_URL=turn:free.expressturn.com:3478
+TURN_USERNAME=
+TURN_CREDENTIAL=
 TURNIX_API_TOKEN=

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { issueCredentials, TurnixError } from '../src/credentials'
+import { expandTurnUrls, issueCredentials, issueStaticCredentials, TurnixError } from '../src/credentials'
 
 const context = { source: '203.0.113.42', room: 'a'.repeat(32), uid: 'member_1' }
 afterEach(() => vi.unstubAllGlobals())
@@ -33,4 +33,22 @@ it('rejects missing relays, expired responses and provider limits', async () => 
   await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
   await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
   await expect(issueCredentials('test', context)).rejects.toMatchObject({ status: 429 })
+})
+
+it('expands static ExpressTURN URLs into UDP and TCP relays', () => {
+  expect(expandTurnUrls('free.expressturn.com:3478')).toEqual([
+    'turn:free.expressturn.com:3478?transport=udp',
+    'turn:free.expressturn.com:3478?transport=tcp',
+  ])
+  const result = issueStaticCredentials('free.expressturn.com:3478', 'user1', 'pass1')
+  expect(result.iceServers).toEqual([{
+    urls: [
+      'turn:free.expressturn.com:3478?transport=udp',
+      'turn:free.expressturn.com:3478?transport=tcp',
+    ],
+    username: 'user1',
+    credential: 'pass1',
+  }])
+  expect(result.expiresAt).toBeGreaterThan(Date.now())
+  expect(() => issueStaticCredentials('', 'user1', 'pass1')).toThrow(TurnixError)
 })

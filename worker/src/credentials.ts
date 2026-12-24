@@ -6,6 +6,25 @@ export class TurnixError extends Error {
   }
 }
 
+export function expandTurnUrls(rawUrl: string) {
+  return rawUrl.split(',').map(item => item.trim()).filter(Boolean).flatMap(item => {
+    const url = /^turns?:/i.test(item) ? item : `turn:${item}`
+    if (!/^turns?:[^\s]+$/i.test(url)) return []
+    return /^turn:/i.test(url) && !/\?transport=/i.test(url)
+      ? [`${url}?transport=udp`, `${url}?transport=tcp`]
+      : [url]
+  })
+}
+
+export function issueStaticCredentials(rawUrl: string, username: string, credential: string) {
+  const urls = expandTurnUrls(rawUrl)
+  if (!urls.length || !username || !credential) throw new TurnixError(502)
+  return {
+    iceServers: [{ urls, username, credential }] as RTCIceServer[],
+    expiresAt: Date.now() + ttlSeconds * 1000,
+  }
+}
+
 export async function issueCredentials(token: string, context: { source: string; room: string; uid: string }) {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,

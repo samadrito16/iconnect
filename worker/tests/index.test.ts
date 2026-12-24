@@ -22,6 +22,10 @@ function stubs() {
       iceServers: [{ urls: ['turn:test'], username: 'temp', credential: 'temp' }],
       expiresAt: Date.now() + 60_000,
     })),
+    issueStaticCredentials: vi.fn(() => ({
+      iceServers: [{ urls: ['turn:free.expressturn.com:3478?transport=udp'], username: 'u', credential: 'p' }],
+      expiresAt: Date.now() + 60_000,
+    })),
   }
 }
 
@@ -52,4 +56,14 @@ it('issues expiring credentials with no caching and handles provider failure', a
   expect(deps.issueCredentials).toHaveBeenCalledWith('test', { source: 'unknown', room: 'a'.repeat(32), uid: 'member' })
   deps.issueCredentials.mockRejectedValueOnce(new Error('provider error'))
   expect((await handle(request(), env, deps)).status).toBe(502)
+
+  const staticEnv: Env = {
+    ...env,
+    TURN_URL: 'free.expressturn.com:3478',
+    TURN_USERNAME: 'u',
+    TURN_CREDENTIAL: 'p',
+  }
+  const staticResult = await handle(request(), staticEnv, deps)
+  expect(staticResult.status).toBe(200)
+  expect(deps.issueStaticCredentials).toHaveBeenCalledWith('free.expressturn.com:3478', 'u', 'p')
 })

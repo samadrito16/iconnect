@@ -449,13 +449,24 @@ describe('codec preferences and CPU fallback', () => {
 })
 
 describe('TURN and STUN configuration', () => {
-  it('uses Turnix STUN without duplicating it in the provider response', () => {
+  it('prepends fallback STUN servers without duplicating existing URLs', () => {
     const servers: RTCIceServer[] = [
-      { urls: 'stun:stun.turnix.io:3478' },
-      { urls: ['turn:region.turnix.io:3478'], username: 'test', credential: 'test' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: ['turn:free.expressturn.com:3478?transport=udp'], username: 'test', credential: 'test' },
     ]
-    expect(stun).toEqual([{ urls: 'stun:stun.turnix.io:3478' }])
-    expect(withStun(servers)).toEqual(servers)
+    expect(stun.map(server => server.urls)).toEqual([
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+      'stun:free.expressturn.com:3478',
+    ])
+    expect(withStun(stun)).toEqual(stun)
     expect(withStun(servers.slice(1))).toEqual([...stun, servers[1]])
+    expect(withStun(servers)).toEqual([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:free.expressturn.com:3478' },
+      ...servers,
+    ])
   })
 })

@@ -1,5 +1,5 @@
 import { seats, validRoom, type Seat } from '../../src/room'
-import { issueCredentials, TurnixError } from './credentials'
+import { issueCredentials, issueStaticCredentials, TurnixError } from './credentials'
 import { checkSeat, verifyUser } from './membership'
 
 interface Limit { limit(value: { key: string }): Promise<{ success: boolean }> }
@@ -7,12 +7,15 @@ export interface Env {
   APP_ORIGIN: string
   FIREBASE_PROJECT_ID: string
   FIREBASE_DATABASE_URL: string
+  TURN_URL?: string
+  TURN_USERNAME?: string
+  TURN_CREDENTIAL?: string
   TURNIX_API_TOKEN?: string
   SOURCE_LIMIT: Limit
   MEMBER_LIMIT: Limit
 }
 
-const dependencies = { verifyUser, checkSeat, issueCredentials }
+const dependencies = { verifyUser, checkSeat, issueCredentials, issueStaticCredentials }
 
 export async function handle(request: Request, env: Env, deps = dependencies) {
   const headers = new Headers({
@@ -31,7 +34,8 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     return new Response(null, { status: 204, headers })
   }
   if (request.method !== 'POST') return reply(405, { error: 'Use POST' })
-  if (!env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
+  const hasStaticTurn = Boolean(env.TURN_URL && env.TURN_USERNAME && env.TURN_CREDENTIAL)
+  if (!hasStaticTurn && !env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
 
   const source = request.headers.get('CF-Connecting-IP') ?? 'unknown'
   const token = request.headers.get('Authorization')?.match(/^Bearer ([\w.-]{20,4096})$/)?.[1]
@@ -79,7 +83,10 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     return reply(502, { error: 'Room verification unavailable', detail })
   }
   try {
-    return reply(200, await deps.issueCredentials(env.TURNIX_API_TOKEN, { source, room: input.room, uid }))
+    const credentials = hasStaticTurn
+      ? deps.issueStaticCredentials(env.TURN_URL!, env.TURN_USERNAME!, env.TURN_CREDENTIAL!)
+      : await deps.issueCredentials(env.TURNIX_API_TOKEN!, { source, room: input.room, uid })
+    return reply(200, credentials)
   } catch (error) {
     if (error instanceof TurnixError && error.status === 429) return reply(503, { error: 'TURN usage limit reached' })
     return reply(502, { error: 'TURN temporarily unavailable' })
