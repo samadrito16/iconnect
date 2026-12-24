@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { MicOff, VideoOff } from 'lucide-react'
 
-export function VideoFeed({ track, label, mirror = false }: { track: MediaStreamTrack; label: string; mirror?: boolean }) {
-  const ref = useRef<HTMLVideoElement>(null)
+export function VideoFeed({ track, label, mirror = false, ref }: {
+  track: MediaStreamTrack; label: string; mirror?: boolean; ref?: RefObject<HTMLVideoElement | null>
+}) {
+  const localRef = useRef<HTMLVideoElement>(null)
+  const videoRef = ref ?? localRef
   const [blocked, setBlocked] = useState(false)
   useEffect(() => {
-    const element = ref.current
+    const element = videoRef.current
     if (!element) return
     let active = true
     element.srcObject = new MediaStream([track])
@@ -14,10 +17,10 @@ export function VideoFeed({ track, label, mirror = false }: { track: MediaStream
       active = false
       element.srcObject = null
     }
-  }, [track])
+  }, [track, videoRef])
   return <>
-    <video ref={ref} aria-label={label} className={mirror ? 'mirror' : undefined} autoPlay muted playsInline />
-    {blocked && <button className="play-media" onClick={() => void ref.current?.play().then(() => setBlocked(false)).catch(() => {})}>Play video</button>}
+    <video ref={videoRef} aria-label={label} className={mirror ? 'mirror' : undefined} autoPlay muted playsInline />
+    {blocked && <button className="play-media" onClick={() => void videoRef.current?.play().then(() => setBlocked(false)).catch(() => {})}>Play video</button>}
   </>
 }
 

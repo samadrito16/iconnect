@@ -1,0 +1,108 @@
+export type ScreenResolution = 'auto' | '1080p' | '1440p' | 'macbook' | '4k'
+export type CameraResolution = '480p' | '720p' | '1080p'
+export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
+export type FpsLimit = 'auto' | 15 | 30 | 60
+export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
+export type AudioQuality = 'voice' | 'music'
+
+export type CallSettings = {
+  screenResolution: ScreenResolution
+  screenFps: FpsLimit
+  screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000
+  cameraResolution: CameraResolution
+  cameraFps: FpsLimit
+  cameraBitrate: 1_000_000 | 2_500_000 | 5_000_000 | 10_000_000
+  presentingCameraHeight: PresentingCameraHeight
+  videoCodec: VideoCodecPreference
+  echoCancellation: boolean
+  noiseSuppression: boolean
+  autoGainControl: boolean
+  audioQuality: AudioQuality
+  showStats: boolean
+}
+
+export const DEFAULT_SETTINGS: CallSettings = {
+  screenResolution: 'auto',
+  screenFps: 'auto',
+  screenBitrate: 10_000_000,
+  cameraResolution: '1080p',
+  cameraFps: 'auto',
+  cameraBitrate: 10_000_000,
+  presentingCameraHeight: 480,
+  videoCodec: 'auto',
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  audioQuality: 'voice',
+  showStats: false,
+}
+
+export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
+
+const screenResolutions: readonly ScreenResolution[] = ['auto', '1080p', '1440p', 'macbook', '4k']
+const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
+const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
+const fpsLimits: readonly FpsLimit[] = ['auto', 15, 30, 60]
+const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000] as const
+const cameraBitrates = [1_000_000, 2_500_000, 5_000_000, 10_000_000] as const
+const videoCodecs: readonly VideoCodecPreference[] = ['auto', 'H264', 'VP9', 'AV1']
+const audioQualities: readonly AudioQuality[] = ['voice', 'music']
+
+function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback
+}
+
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+export function sanitizeSettings(raw: unknown): CallSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS }
+  const input = raw as Record<string, unknown>
+  return {
+    screenResolution: pick(input.screenResolution, screenResolutions, DEFAULT_SETTINGS.screenResolution),
+    screenFps: pick(input.screenFps, fpsLimits, DEFAULT_SETTINGS.screenFps),
+    screenBitrate: pick(input.screenBitrate, screenBitrates, DEFAULT_SETTINGS.screenBitrate),
+    cameraResolution: pick(input.cameraResolution, cameraResolutions, DEFAULT_SETTINGS.cameraResolution),
+    cameraFps: pick(input.cameraFps, fpsLimits, DEFAULT_SETTINGS.cameraFps),
+    cameraBitrate: pick(input.cameraBitrate, cameraBitrates, DEFAULT_SETTINGS.cameraBitrate),
+    presentingCameraHeight: pick(input.presentingCameraHeight, presentingHeights, DEFAULT_SETTINGS.presentingCameraHeight),
+    videoCodec: pick(input.videoCodec, videoCodecs, DEFAULT_SETTINGS.videoCodec),
+    echoCancellation: bool(input.echoCancellation, DEFAULT_SETTINGS.echoCancellation),
+    noiseSuppression: bool(input.noiseSuppression, DEFAULT_SETTINGS.noiseSuppression),
+    autoGainControl: bool(input.autoGainControl, DEFAULT_SETTINGS.autoGainControl),
+    audioQuality: pick(input.audioQuality, audioQualities, DEFAULT_SETTINGS.audioQuality),
+    showStats: bool(input.showStats, DEFAULT_SETTINGS.showStats),
+  }
+}
+
+export function loadSettings(storage?: Pick<Storage, 'getItem'>): CallSettings {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined)
+  if (!target) return { ...DEFAULT_SETTINGS }
+  try {
+    const saved = target.getItem(SETTINGS_STORAGE_KEY)
+    return saved ? sanitizeSettings(JSON.parse(saved)) : { ...DEFAULT_SETTINGS }
+  } catch {
+    return { ...DEFAULT_SETTINGS }
+  }
+}
+
+export function saveSettings(settings: CallSettings, storage?: Pick<Storage, 'setItem'>) {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined)
+  if (!target) return
+  try {
+    target.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings))
+  } catch {
+    // Ignore storage quota or private-browsing errors.
+  }
+}
+
+const presentingBitrateCaps: Record<Exclude<PresentingCameraHeight, 'full'>, number> = {
+  360: 700_000,
+  480: 1_000_000,
+  720: 2_000_000,
+}
+
+export function presentingCameraCap(height: PresentingCameraHeight): number | undefined {
+  return height === 'full' ? undefined : presentingBitrateCaps[height]
+}

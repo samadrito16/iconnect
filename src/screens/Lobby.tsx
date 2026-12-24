@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, Link2, Mic, MicOff, VideoOff } from 'lucide-react'
-import { cameraConstraints, captureInput, deviceError, micConstraints, stopTracks } from '../media/devices'
+import {
+  applyTrackConstraints, cameraConstraintsFor, captureInput, deviceError, micConstraintsFor, stopTracks,
+} from '../media/devices'
+import type { CallSettings } from '../settings'
 import { desktopInvite, newRoom, roomFromInvite } from '../room'
 import { desktopApp } from '../config'
 import { VideoFeed } from '../components/Media'
 import { DevicePicker } from '../components/DevicePicker'
 
-export function Lobby({ room, error, join }: {
-  room?: string; error?: string; join: (id: string, name: string, stream: MediaStream) => void
+export function Lobby({ room, error, settings, join }: {
+  room?: string; error?: string; settings: CallSettings; join: (id: string, name: string, stream: MediaStream) => void
 }) {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
@@ -34,6 +37,11 @@ export function Lobby({ room, error, join }: {
     }
   }, [])
 
+  useEffect(() => {
+    applyTrackConstraints(capture.current, settings, 'camera')
+    applyTrackConstraints(capture.current, settings, 'mic')
+  }, [settings])
+
   async function preview(kind?: 'video' | 'audio', deviceId?: string) {
     if (busy || !supported) return
     setBusy(true)
@@ -41,18 +49,20 @@ export function Lobby({ room, error, join }: {
     // Request both permissions together. Retry separately if one input is absent.
     const kinds: ('video' | 'audio')[] = kind ? [kind] : ['video', 'audio']
     const results = await (async () => {
-      if (kind) return Promise.allSettled([captureInput(kind, deviceId)])
+      if (kind) return Promise.allSettled([captureInput(kind, deviceId, settings)])
       try {
         const both = await navigator.mediaDevices.getUserMedia({
-          video: { ...cameraConstraints, ...(selectedVideo ? { deviceId: { exact: selectedVideo } } : {}) },
-          audio: { ...micConstraints, ...(selectedAudio ? { deviceId: { exact: selectedAudio } } : {}) },
+          video: { ...cameraConstraintsFor(settings), ...(selectedVideo ? { deviceId: { exact: selectedVideo } } : {}) },
+          audio: { ...micConstraintsFor(settings), ...(selectedAudio ? { deviceId: { exact: selectedAudio } } : {}) },
         })
         return [{ status: 'fulfilled' as const, value: both }]
       } catch {
         const separate: PromiseSettledResult<MediaStream>[] = []
         for (const input of kinds) {
           if (closed.current) break
-          separate.push(...await Promise.allSettled([captureInput(input, input === 'video' ? selectedVideo : selectedAudio)]))
+          separate.push(...await Promise.allSettled([
+            captureInput(input, input === 'video' ? selectedVideo : selectedAudio, settings),
+          ]))
         }
         return separate
       }

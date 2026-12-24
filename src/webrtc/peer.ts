@@ -3,8 +3,13 @@ import { newRoom } from '../room'
 import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../firebase/signals'
 import type { RoomConnection } from '../firebase/room'
 import type { RelayCredentials } from './ice'
-import { initialQuality, nextQuality, tuneSender, type Quality } from './quality'
+import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
+import {
+  CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
+  preferVideoCodecs, presentingCameraScale, tuneSender,
+} from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
+import { configureScreenAudio, preferScreenAudio } from './screenAudio'
 
 export type PeerStatus = 'Connecting' | 'Connected' | 'Reconnecting' | 'Unavailable'
 export type MediaTracks = Partial<Record<MediaRole, MediaStreamTrack>>
@@ -24,7 +29,9 @@ export class Peer {
   private ignored = new Set<string>()
   private roles: TrackRoles = {}
   private senders = new Map<MediaRole, RTCRtpTransceiver>()
-  private qualities = new Map<MediaRole, Quality>()
+  private screenFallback = initialScreenFallback()
+  private presenting = false
+  private pendingCodecRenegotiation = false
   private counters = new Map<string, Counter>()
   private reconnect?: ReturnType<typeof setTimeout>
   private renew?: ReturnType<typeof setInterval>
@@ -38,7 +45,7 @@ export class Peer {
 
   constructor(
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
-    private changed: (view: PeerView) => void,
+    private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
     this.channel = pairSignals(room, local, remote)
     this.polite = local.localeCompare(remote, 'en') > 0
@@ -69,10 +76,16 @@ export class Peer {
         const desired = tracks[role]
         const existing = this.senders.get(role)
         if (desired === existing?.sender.track || (!desired && !existing)) continue
+        if (role === 'camera' && desired && 'contentHint' in desired) desired.contentHint = 'motion'
         if (existing) {
           if (desired) {
             try {
               await existing.sender.replaceTrack(desired)
+              if (role === 'camera') {
+                await tuneSender(existing.sender, 'camera', this.presenting, this.settings)
+              } else if (role === 'mic') {
+                await tuneSender(existing.sender, 'mic', false, this.settings)
+              }
               continue
             } catch {
               // Renegotiate if the new track falls outside the negotiated format.
@@ -81,9 +94,15 @@ export class Peer {
           this.pc.removeTrack(existing.sender)
           // Keep the receive side alive when a remote track uses this section.
           this.senders.delete(role)
-          this.qualities.delete(role)
+          if (role === 'screen') this.screenFallback = initialScreenFallback()
         }
-        if (desired) this.senders.set(role, this.pc.addTransceiver(desired, { direction: 'sendrecv' }))
+        if (desired) {
+          const transceiver = this.pc.addTransceiver(desired, { direction: 'sendrecv' })
+          if (role === 'camera' || role === 'screen') {
+            preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))
+          }
+          this.senders.set(role, transceiver)
+        }
       }
     })
   }
@@ -91,6 +110,26 @@ export class Peer {
   // An empty-media participant still needs an offer to receive remote tracks.
   start() {
     if (!this.polite) this.pc.createDataChannel('connection')
+  }
+
+  setPresenting(presenting: boolean) {
+    if (this.presenting === presenting) return
+    this.presenting = presenting
+    this.queue(async () => {
+      const sender = this.senders.get('camera')?.sender
+      if (sender) await tuneSender(sender, 'camera', this.presenting, this.settings)
+    })
+  }
+
+  updateSettings(settings: CallSettings) {
+    const codecChanged = this.settings.videoCodec !== settings.videoCodec
+    this.settings = settings
+    this.queue(async () => {
+      await this.configureSenders()
+      if (!codecChanged || this.closed) return
+      if (this.pc.signalingState === 'stable') await this.renegotiateCodecs()
+      else this.pendingCodecRenegotiation = true
+    })
   }
 
   retry(manual = true) {
@@ -164,8 +203,9 @@ export class Peer {
       this.iceGenerations.set(fragment, generation)
     }
     while (this.iceGenerations.size > 8) this.iceGenerations.delete(this.iceGenerations.keys().next().value!)
-    this.send({ kind: 'description', generation, description: description.toJSON(), roles })
-    if (description.type === 'answer') await this.applyQuality()
+    const sdp = preferScreenAudio(description.sdp, this.roles)
+    this.send({ kind: 'description', generation, description: { type: description.type, sdp }, roles })
+    if (description.type === 'answer') await this.configureSenders()
   }
 
   private async receive(signal: Signal) {
@@ -199,7 +239,10 @@ export class Peer {
     for (const candidate of this.candidates.get(generation) ?? []) await this.pc.addIceCandidate(candidate).catch(() => {})
     this.candidates.delete(generation)
     if (offer) await this.describe(generation)
-    else await this.applyQuality()
+    else await this.configureSenders()
+    if (this.pendingCodecRenegotiation && this.pc.signalingState === 'stable') {
+      await this.renegotiateCodecs()
+    }
   }
 
   private ignore(generation: string) {
@@ -224,28 +267,66 @@ export class Peer {
     }
   }
 
-  private applyQuality() {
-    return Promise.all((['camera', 'screen'] as const).map(role => {
+  private configureVideoSenders() {
+    return Promise.all((['camera', 'screen', 'mic'] as const).map(role => {
       const sender = this.senders.get(role)?.sender
-      return sender ? tuneSender(sender, this.qualities.get(role)?.level ?? 0, role === 'screen') : undefined
+      return sender ? tuneSender(sender, role, this.presenting, this.settings) : undefined
     }))
+  }
+
+  private async configureSenders() {
+    const screenAudio = this.senders.get('screenAudio')?.sender
+    await Promise.all([this.configureVideoSenders(), screenAudio && configureScreenAudio(screenAudio)])
+  }
+
+  private async renegotiateCodecs() {
+    this.pendingCodecRenegotiation = false
+    this.screenFallback = initialScreenFallback()
+    let applied = false
+    for (const role of ['camera', 'screen'] as const) {
+      const transceiver = this.senders.get(role)
+      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec))) {
+        applied = true
+      }
+    }
+    if (!applied || this.pc.signalingState !== 'stable' || this.closed) return
+    const generation = newRoom()
+    this.offerGeneration = generation
+    await this.describe(generation)
   }
 
   private async sample() {
     const next = readStats(await this.pc.getStats(), this.counters)
-    const rttRising = (next.rtt ?? 0) > 250 && (next.rtt ?? 0) > (this.stats.rtt ?? 0) * 1.25
+    if (this.closed) return
     this.stats = next
-    for (const role of ['camera', 'screen'] as const) {
-      const sender = this.senders.get(role)
-      if (!sender?.sender.track?.enabled || sender.mid === null) continue
-      const report = this.stats.video.find(stat => stat.direction === 'Sent' && stat.mid === sender.mid)
-      if (!report) continue
-      const previous = this.qualities.get(role) ?? initialQuality()
-      const quality = nextQuality(previous, report.limited || rttRising)
-      this.qualities.set(role, quality)
-      if (quality.level !== previous.level) await tuneSender(sender.sender, quality.level, role === 'screen')
-    }
     this.publish()
+
+    const camera = this.senders.get('camera')
+    if (this.presenting && camera?.sender.track?.enabled) {
+      const desiredScale = presentingCameraScale(camera.sender.track, this.settings.presentingCameraHeight)
+      if (camera.sender.getParameters().encodings?.[0]?.scaleResolutionDownBy !== desiredScale) {
+        await tuneSender(camera.sender, 'camera', true, this.settings)
+        if (this.closed) return
+      }
+    }
+
+    const screen = this.senders.get('screen')
+    if (!screen?.sender.track?.enabled || screen.mid === null) return
+    const report = next.video.find(stat => stat.direction === 'Sent' && stat.mid === screen.mid)
+    if (!report) return
+    const step = nextScreenFallback(
+      this.screenFallback,
+      report.limitation === 'cpu',
+      report.codec,
+      this.settings.videoCodec === 'auto',
+    )
+    this.screenFallback = step.state
+    if (!step.trigger || this.pc.signalingState !== 'stable') return
+    this.screenFallback = { cpuConstrained: 0, fallenBack: true }
+    if (!preferVideoCodecs(screen, CAMERA_CODECS)) return
+    const generation = newRoom()
+    this.offerGeneration = generation
+    await this.describe(generation)
   }
 
   private renewRelay() {

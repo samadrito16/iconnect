@@ -1,6 +1,7 @@
 import { RoomConnection, RoomFull } from '../firebase/room'
-import { captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
+import { applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
 import { seats, type Presenter, type Roster } from '../room'
+import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
 
@@ -32,9 +33,18 @@ export class CallSession {
 
   constructor(
     readonly roomId: string, private name: string, private local: MediaStream,
-    private change: (view: CallView) => void,
+    private change: (view: CallView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
     local.getTracks().forEach(track => { track.onended = () => this.syncMedia() })
+  }
+
+  updateSettings(settings: CallSettings) {
+    if (this.closed) return
+    this.settings = settings
+    applyTrackConstraints(this.local, settings, 'camera')
+    applyTrackConstraints(this.local, settings, 'mic')
+    applyTrackConstraints(this.view.screen, settings, 'screen')
+    for (const peer of this.peers.values()) peer.updateSettings(settings)
   }
 
   async connect() {
@@ -92,7 +102,7 @@ export class CallSession {
       if (this.pendingInputs.has(kind)) return
       this.pendingInputs.add(kind)
       try {
-        const input = await captureInput(kind)
+        const input = await captureInput(kind, undefined, this.settings)
         if (this.closed) {
           stopTracks(input)
           return
@@ -120,7 +130,7 @@ export class CallSession {
     if (!room || this.view.sharing || this.view.screen || this.activePresenter()) return
     this.update({ sharing: true, notice: undefined })
     try {
-      const screen = await captureScreen()
+      const screen = await captureScreen(this.settings)
       this.pendingScreen = screen
       if (!screen.getVideoTracks().length || this.room !== room || this.closed) {
         stopTracks(screen)
@@ -181,8 +191,9 @@ export class CallSession {
       if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
       const peer = new Peer(room, this.view.uid, member.uid, relay, view => {
         if (this.peers.get(member.uid) === peer) this.update({ peers: { ...this.view.peers, [member.uid]: view } })
-      })
+      }, this.settings)
       this.peers.set(member.uid, peer)
+      peer.setPresenting(this.isPresenting())
       peer.setTracks(this.outgoing())
       peer.start()
     }
@@ -194,6 +205,10 @@ export class CallSession {
   private activePresenter() {
     const { presenter, roster } = this.view
     return presenter && roster[presenter.seat]?.uid === presenter.uid ? presenter : null
+  }
+
+  private isPresenting() {
+    return Boolean(this.view.screen || this.activePresenter())
   }
 
   private mediaStatus() {
@@ -250,6 +265,8 @@ export class CallSession {
   private update(changes: Partial<CallView>) {
     if (this.closed) return
     this.view = { ...this.view, ...changes }
+    const presenting = this.isPresenting()
+    for (const peer of this.peers.values()) peer.setPresenting(presenting)
     this.change(this.view)
   }
 }

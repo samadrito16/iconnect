@@ -1,6 +1,7 @@
 export type VideoStat = {
-  mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
-  fps?: number; mbps?: number; limited: boolean
+  id: string; mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
+  fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
+  limitation?: 'cpu' | 'bandwidth'
 }
 export type ConnectionStats = { rtt?: number; route?: 'Direct' | 'Relay'; video: VideoStat[] }
 export type Counter = { bytes: number; time: number; frames?: number; lost?: number; packets?: number }
@@ -28,6 +29,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
     if ((stat.kind ?? stat.mediaType) !== 'video') return
     if (stat.type !== 'outbound-rtp' && stat.type !== 'inbound-rtp') return
     const outbound = stat.type === 'outbound-rtp'
+    const codec = stat.codecId ? report.get(stat.codecId)?.mimeType : undefined
     const remote = outbound && stat.remoteId ? report.get(stat.remoteId) : undefined
     const counter: Counter = {
       bytes: outbound ? stat.bytesSent : stat.bytesReceived,
@@ -42,15 +44,22 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
     const elapsed = prior ? counter.time - prior.time : 0
     const lost = (counter.lost ?? 0) - (prior?.lost ?? 0)
     const packets = (counter.packets ?? 0) - (prior?.packets ?? 0)
+    const reason = stat.qualityLimitationReason
+    const cpuLimited = reason === 'cpu'
+    const bandwidthLimited = reason === 'bandwidth' || Boolean(prior && packets > 10 && lost / packets > 0.07)
+    const limitation = cpuLimited ? 'cpu' : bandwidthLimited ? 'bandwidth' : undefined
     result.video.push({
+      id: stat.id,
       mid: stat.mid,
       direction: outbound ? 'Sent' : 'Received',
       width: stat.frameWidth,
       height: stat.frameHeight,
       fps: stat.framesPerSecond ?? (frameDelta >= 0 && elapsed > 0 ? frameDelta * 1000 / elapsed : undefined),
       mbps: bitrate(counter, prior),
-      limited: ['bandwidth', 'cpu'].includes(stat.qualityLimitationReason) ||
-        Boolean(prior && packets > 10 && lost / packets > 0.07),
+      codec,
+      encoder: outbound ? stat.encoderImplementation : undefined,
+      limited: Boolean(limitation),
+      limitation,
     })
   })
   previous.clear()

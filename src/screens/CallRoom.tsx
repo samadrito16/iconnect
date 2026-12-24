@@ -1,18 +1,21 @@
 import { useState } from 'react'
-import { Check, Copy, Maximize2, MonitorUp, Shrink, Users } from 'lucide-react'
-import { CameraTile, RemoteAudio, VideoFeed } from '../components/Media'
+import { Check, Copy, Users } from 'lucide-react'
+import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
+import { SharedScreen } from '../components/SharedScreen'
+import { StatsOverlay } from '../components/StatsOverlay'
 import type { CallSession, CallView } from '../call/session'
+import type { CallSettings } from '../settings'
 import { desktopInvite, seats, validRoom } from '../room'
 import { desktopApp, desktopWebInvite } from '../config'
 
-export function CallRoom({ view, session, local, name, leave }: {
-  view: CallView; session: CallSession; local: MediaStream; name: string; leave: () => void
+export function CallRoom({ view, session, local, name, settings, leave }: {
+  view: CallView; session: CallSession; local: MediaStream; name: string; settings: CallSettings; leave: () => void
 }) {
-  const [expanded, setExpanded] = useState(false)
   const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
   const { roster, peers, uid, stage, notice } = view
   const members = seats.flatMap(seat => roster[seat] ? [roster[seat]!] : [])
+  const remoteMembers = members.filter(member => member.uid !== uid)
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
   const presenterName = members.find(member => member.uid === presenter?.uid)?.name
   const screenVideo = view.screen?.getVideoTracks()[0] ?? (presenter ? peers[presenter.uid]?.tracks.screen : undefined)
@@ -22,12 +25,15 @@ export function CallRoom({ view, session, local, name, leave }: {
   const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia)
   const ready = stage === 'In call'
   const hasScreen = Boolean(presenter || view.screen)
-  const roomId = new URLSearchParams(location.search).get('room')
+  const inviteUrl = new URL(location.href)
+  const roomId = inviteUrl.searchParams.get('room')
+  const showStats = settings.showStats || inviteUrl.searchParams.get('stats') === '1'
+  inviteUrl.searchParams.delete('stats')
   const webInvite = desktopWebInvite ? new URL(desktopWebInvite) : undefined
   if (webInvite && validRoom(roomId)) webInvite.searchParams.set('room', roomId)
   const invite = desktopApp && validRoom(roomId)
     ? webInvite?.href ?? desktopInvite(roomId)
-    : location.href
+    : inviteUrl.href
 
   async function copyLink() {
     try {
@@ -53,21 +59,11 @@ export function CallRoom({ view, session, local, name, leave }: {
     </header>
     {notice && <div className="call-notice" role="status">{notice}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
     {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
-    <div className={`call-stage${hasScreen ? ' presenting' : ''}${hasScreen && expanded ? ' expanded' : ''}`}>
-      {hasScreen && <section className="screen-stage" aria-label="Shared screen">
-        <div className="screen-head"><MonitorUp size={17} /><span>{presenterName ?? name} is sharing</span>
-          <button className="icon-button" aria-label={expanded ? 'Restore layout' : 'Expand shared screen'} onClick={() => setExpanded(!expanded)}>
-            {expanded ? <Shrink size={17} /> : <Maximize2 size={17} />}
-          </button>
-        </div>
-        <div className="screen-frame">
-          {screenVideo ? <VideoFeed track={screenVideo} label="Shared screen video" /> : <p>Connecting to the shared screen…</p>}
-          {screenAudio && <RemoteAudio track={screenAudio} label="shared audio" />}
-        </div>
-      </section>}
+    <div className={`call-stage${hasScreen ? ' presenting' : ''}`}>
+      {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio} />}
       <section className={`call-grid${members.length <= 1 ? ' solo' : ''}`} aria-label="Participants">
         <CameraTile name={name} track={video} mic={Boolean(audio)} local />
-        {members.filter(member => member.uid !== uid).map(member => {
+        {remoteMembers.map(member => {
           const peer = peers[member.uid]
           return <CameraTile key={member.uid} name={member.name}
             track={member.camera ? peer?.tracks.camera : undefined}
@@ -75,6 +71,7 @@ export function CallRoom({ view, session, local, name, leave }: {
             retry={() => session.retryPeer(member.uid)} />
         })}
       </section>
+      {showStats && <StatsOverlay members={remoteMembers} peers={peers} />}
     </div>
     {ready && members.length === 1 && <p className="waiting" role="status">Waiting for others to join.</p>}
     {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}
