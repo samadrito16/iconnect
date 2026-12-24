@@ -616,6 +616,51 @@ test('replaces a connection when ICE gathering produces no candidates', async ({
   expect(Math.max(...counts)).toBeGreaterThan(1)
 })
 
+test('prefers direct ICE and installs TURN when direct checks cannot connect', async ({ browser, baseURL }) => {
+  const enableTestRelay = (page: Page, blockDirect: boolean) => page.evaluate(async block => {
+    // Use a local, non-serving TURN address to observe fallback without an external service.
+    const modulePath = '/src/webrtc/ice.ts'
+    const { RelayCredentials } = await import(/* @vite-ignore */ modulePath)
+    Object.defineProperty(RelayCredentials.prototype, 'available', { get: () => true })
+    RelayCredentials.prototype.get = async () => [{
+      urls: 'turn:127.0.0.1:3478?transport=udp', username: 'test', credential: 'test',
+    }]
+    const events: string[] = []
+    Object.assign(window, { iceTestEvents: events })
+    const Native = RTCPeerConnection
+    window.RTCPeerConnection = class extends Native {
+      setConfiguration(config: RTCConfiguration) {
+        if (config.iceServers?.some(server => (Array.isArray(server.urls) ? server.urls : [server.urls])
+          .some(url => /^turns?:/i.test(url)))) events.push('TURN installed')
+        super.setConfiguration(config)
+      }
+      addIceCandidate(candidate?: RTCIceCandidateInit | null) {
+        return block ? Promise.resolve() : super.addIceCandidate(candidate)
+      }
+    }
+  }, blockDirect)
+  const events = (page: Page) => page.evaluate(() =>
+    (window as Window & { iceTestEvents?: string[] }).iceTestEvents ?? [])
+  for (const blockDirect of [false, true]) {
+    const first = await guest(browser, 'Alex', baseURL!)
+    await enableTestRelay(first, blockDirect)
+    await connect(first, 'Create room')
+    const second = await guest(browser, 'Bryn', first.url())
+    await enableTestRelay(second, blockDirect)
+    await connect(second)
+    if (blockDirect) {
+      await expect.poll(async () => [...await events(first), ...await events(second)],
+        { timeout: 20_000 }).toContain('TURN installed')
+    } else {
+      await first.getByRole('button', { name: 'Show stats' }).click()
+      await expect(first.getByText('Direct', { exact: true })).toBeVisible({ timeout: 12_000 })
+      await first.waitForTimeout(6000)
+      expect([...await events(first), ...await events(second)]).not.toContain('TURN installed')
+    }
+    await Promise.all([first, second].map(page => page.getByRole('button', { name: 'Leave', exact: true }).click()))
+  }
+})
+
 test('a presenter rejoins on browser online and resumes the original screen capture', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   const watchPeers = (page: Page) => page.evaluate(() => {

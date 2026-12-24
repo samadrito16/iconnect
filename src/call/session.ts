@@ -270,7 +270,7 @@ export class CallSession {
         status: 'Reconnecting', tracks: {}, stats: { video: [] },
       } } })
       this.createPeer(uid, room)
-    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)))
+    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)), attempts > 0)
     this.peers.set(uid, peer)
     peer.setPresenting(this.isPresenting())
     peer.setTracks(this.outgoing())

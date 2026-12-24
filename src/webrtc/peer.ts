@@ -10,7 +10,7 @@ import {
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
-import { candidateKind, candidateKindFromLine, IceDiagnostics } from './iceDiagnostics'
+import { candidateKind, candidateKindFromLine, IceDiagnostics, turnixRegion } from './iceDiagnostics'
 
 export type PeerStatus = 'Connecting' | 'Connected' | 'Reconnecting' | 'Unavailable'
 export type MediaTracks = Partial<Record<MediaRole, MediaStreamTrack>>
@@ -47,6 +47,9 @@ export class Peer {
   private mutedScreenSince?: number
   private screenStalled = false
   private relayConfiguration = ''
+  private relayConfigured = false
+  private relayAttempted = false
+  private initialDescriptionSent = false
   private retrying = false
   private localCandidates = 0
   private ice = new IceDiagnostics()
@@ -56,7 +59,7 @@ export class Peer {
   constructor(
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
-    private replaceStalled?: () => void, private initialRetryDelay = 5_000,
+    private replaceStalled?: () => void, private initialRetryDelay = 5_000, relayFirst = false,
   ) {
     const initialIce = stun
     this.relayConfiguration = JSON.stringify(initialIce)
@@ -98,15 +101,20 @@ export class Peer {
     this.pc.oniceconnectionstatechange = () => this.connectionChanged()
     this.samples = setInterval(() => this.queue(() => this.sample()), 2000)
     if (relay.available) {
-      this.tasks = relay.get().then(servers => {
-        if (this.closed) return
+      // Warm credentials while ICE checks direct paths. Only install TURN
+      // immediately for a replacement connection whose gathering stalled.
+      const prepare = relay.get().then(servers => {
+        if (this.closed || !relayFirst) return
+        this.relayAttempted = true
         const iceServers = withStun(servers)
         this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers })
         this.relayConfiguration = JSON.stringify(iceServers)
+        this.relayConfigured = true
+        this.renew = setInterval(() => this.renewRelay(), 60_000)
       }).catch(() => { this.ice.error('TURN configuration unavailable') })
-      this.renew = setInterval(() => this.renewRelay(), 60_000)
+      if (relayFirst) this.tasks = prepare
     }
-    // Allow credential retrieval to finish before timing the initial ICE attempt.
+    // Start with direct candidates and add TURN if the direct attempt times out.
     void this.tasks.then(() => {
       if (!this.closed && !this.isHealthy() && this.reconnect === undefined) this.scheduleRetry(this.initialRetryDelay)
     })
@@ -197,7 +205,8 @@ export class Peer {
     // Chromium can leave gathering stuck without producing any candidates.
     // Restarting ICE on that same connection may leave gathering stuck too.
     if (navigator.onLine && this.replaceStalled && this.localCandidates === 0 &&
-        this.pc.iceGatheringState === 'gathering' && this.pc.iceConnectionState === 'new') {
+        this.pc.iceGatheringState === 'gathering' && this.pc.iceConnectionState === 'new' &&
+        (!this.relay.available || this.relayConfigured || this.restartAttempts > 0)) {
       this.replaceStalled()
       return
     }
@@ -208,6 +217,7 @@ export class Peer {
     void (async () => {
       let iceServers = this.pc.getConfiguration().iceServers ?? stun
       if (this.relay.available) {
+        this.relayAttempted = true
         try {
           iceServers = withStun(await this.relay.get())
         } catch {
@@ -230,6 +240,8 @@ export class Peer {
             try {
               this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers })
               this.relayConfiguration = signature
+              this.relayConfigured = iceServers.some(server =>
+                (Array.isArray(server.urls) ? server.urls : [server.urls]).some(url => /^turns?:/i.test(url)))
             } catch {
               // Continue with ICE restart if dynamic configuration update is rejected.
               this.ice.error('TURN configuration rejected')
@@ -237,7 +249,7 @@ export class Peer {
           }
           this.ice.restart()
           this.pc.restartIce()
-          if (iceServers.length > stun.length && !this.renew) {
+          if (this.relayConfigured && !this.renew) {
             this.renew = setInterval(() => this.renewRelay(), 60_000)
           }
         } finally {
@@ -306,6 +318,10 @@ export class Peer {
     }
     const description = this.pc.localDescription
     if (!description || this.closed) return
+    if (!this.initialDescriptionSent) {
+      this.initialDescriptionSent = true
+      if (!this.isHealthy() && this.restartAttempts === 0) this.scheduleRetry(this.initialRetryDelay)
+    }
     const roles: TrackRoles = {}
     for (const [role, transceiver] of this.senders) {
       if (transceiver.mid !== null && transceiver.sender.track) roles[transceiver.mid] = role
@@ -463,6 +479,9 @@ export class Peer {
     const statsReport = await this.pc.getStats()
     const next = readStats(statsReport, this.counters)
     next.ice = this.ice.snapshot(this.pc, statsReport)
+    next.ice.turn = this.relayConfigured ? 'enabled' : !this.relay.available ? 'not configured' :
+      this.relayAttempted ? 'unavailable' : 'waiting for direct connection'
+    if (this.relayConfigured) next.ice.turnRegion = turnixRegion(this.pc.getConfiguration().iceServers ?? [])
     if (this.closed) return
     this.stats = next
     const receivedScreen = this.pc.getTransceivers().find(transceiver =>

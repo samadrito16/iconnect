@@ -55,7 +55,7 @@ Open the HTTPS site on the laptop and send the invite link to the phone. A phone
 
 ## Turnix relay
 
-iConnect uses [Turnix](https://turnix.io/docs/getting-started/quickstart) for STUN and temporary TURN credentials. Direct connections are preferred by WebRTC. Restricted networks may need the relay. Without a configured credential endpoint, the app can still attempt direct connections.
+iConnect uses [Turnix](https://turnix.io/docs/getting-started/quickstart) for STUN and temporary TURN credentials. New peers first try direct ICE. If that attempt does not connect within about five seconds, the app installs TURN and restarts ICE. A failed ICE state can trigger fallback sooner. Restricted networks may need the relay. Without a configured credential endpoint, the app can still attempt direct connections. Reload both peers to use the same connection behavior.
 
 The Cloudflare Worker in `worker/` hosts the private credential endpoint. It verifies the Firebase identity and room seat, rate-limits requests and calls Turnix from the server. The Turnix API token must stay in a Worker secret. Never put it in a Vite variable, desktop configuration or GitHub.
 

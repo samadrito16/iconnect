@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { candidateKind, candidateKindFromLine, IceDiagnostics, iceDiagnosticLines } from '../../src/webrtc/iceDiagnostics'
+import { candidateKind, candidateKindFromLine, IceDiagnostics, iceDiagnosticLines, turnixRegion } from '../../src/webrtc/iceDiagnostics'
 
 describe('ICE diagnostics', () => {
+  it('reports only a public Turnix region, without credentials or arbitrary hosts', () => {
+    expect(turnixRegion([{ urls: ['stun:stun.turnix.io:3478', 'turns:eu-central.turnix.io:443?transport=tcp'],
+      username: 'private', credential: 'secret' }])).toBe('eu-central')
+    expect(turnixRegion([{ urls: 'turn:192.168.1.5:3478' }, { urls: 'turn:private.example:3478' }])).toBeUndefined()
+  })
   it('classifies candidates without retaining their addresses', () => {
     expect(candidateKindFromLine('candidate:1 1 udp 123 192.168.1.5 1234 typ host')).toBe('host')
     expect(candidateKindFromLine('candidate:2 1 udp 123 secret.local 1234 typ srflx')).toBe('srflx')
