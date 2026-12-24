@@ -40,6 +40,7 @@ export function StatsOverlay({ members, peers, retry }: {
             <div><dt>Bitrate</dt><dd>{video.mbps === undefined ? unavailable : `${video.mbps.toFixed(2)} Mbps`}</dd></div>
             <div><dt>Codec</dt><dd>{video.codec?.replace(/^video\//i, '') ?? unavailable}</dd></div>
             {video.direction === 'Sent' && <div><dt>Encoder</dt><dd>{video.encoder || unavailable}</dd></div>}
+            {video.sendSettings && <div><dt>Sender target</dt><dd>{video.sendSettings.maxFps ?? unavailable} fps · {video.sendSettings.maxMbps ?? unavailable} Mbps{video.sendSettings.scale !== undefined ? ` · ${video.sendSettings.scale.toFixed(2)}×` : ''}</dd></div>}
             {video.limitation && <div><dt>Limit</dt><dd>{video.limitation === 'cpu' ? 'CPU' : 'Bandwidth'}</dd></div>}
           </dl>
         </div>)}

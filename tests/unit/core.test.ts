@@ -14,7 +14,7 @@ import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate, MAX_VIDEO_BITRATE,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  nextScreenRate, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
+  nextScreenRate, screenScale, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -95,22 +95,51 @@ describe('screen capture constraints', () => {
 })
 
 describe('sender quality tuning', () => {
-  it('preserves text detail and lowers the FPS target only after sustained congestion', () => {
-    const settings = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
-    expect(screenContentHint(settings)).toBe('text')
-    expect(screenContentHint({ ...settings, screenPriority: 'motion' })).toBe('motion')
-    let rate = initialScreenRate(settings)
-    rate = nextScreenRate(rate, settings, 0.1, true)
+  it('honors explicit 60 fps and lowers auto-FPS only under severe congestion (< 1.5 Mbps)', () => {
+    const autoSettings = { ...DEFAULT_SETTINGS, screenFps: 'auto' as const }
+    const explicit60 = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
+    expect(screenContentHint(explicit60)).toBe('text')
+    expect(screenContentHint({ ...explicit60, screenPriority: 'motion' })).toBe('motion')
+
+    // Explicit 60 fps is never throttled down to 30 fps.
+    expect(nextScreenRate(initialScreenRate(explicit60), explicit60, 0.5, true).fps).toBe(60)
+    expect(nextScreenRate(initialScreenRate(explicit60), explicit60, 4, true).fps).toBe(60)
+
+    // Auto FPS stays 60 at 2+ Mbps, and throttles below 1.5 Mbps after 3 samples.
+    let rate = initialScreenRate(autoSettings)
+    expect(nextScreenRate(rate, autoSettings, 3.0, true).fps).toBe(60)
+    rate = nextScreenRate(rate, autoSettings, 0.1, true)
     expect(rate.fps).toBe(60)
-    rate = nextScreenRate(rate, settings, 0.1, true)
-    rate = nextScreenRate(rate, settings, 0.1, true)
+    rate = nextScreenRate(rate, autoSettings, 0.1, true)
+    rate = nextScreenRate(rate, autoSettings, 0.1, true)
     expect(rate.fps).toBe(2)
-    for (let i = 0; i < 4; i++) rate = nextScreenRate(rate, settings, 8, false)
+    for (let i = 0; i < 4; i++) rate = nextScreenRate(rate, autoSettings, 2.5, false)
     expect(rate.fps).toBe(2)
-    rate = nextScreenRate(rate, settings, 8, false)
+    rate = nextScreenRate(rate, autoSettings, 2.5, false)
     expect(rate.fps).toBe(60)
-    expect(nextScreenRate(initialScreenRate(settings), settings, undefined, true).fps).toBe(60)
-    expect(nextScreenRate(rate, { ...settings, screenPriority: 'motion' }, 0.1, true).fps).toBe(60)
+    expect(nextScreenRate(initialScreenRate(autoSettings), autoSettings, undefined, true).fps).toBe(60)
+    expect(nextScreenRate(rate, { ...autoSettings, screenPriority: 'motion' }, 0.1, true).fps).toBe(60)
+  })
+
+  it('scales fixed screen resolutions on the RTP sender without upscaling', async () => {
+    const track = { getSettings: () => ({ width: 2560, height: 1664 }) } as MediaStreamTrack
+    expect(screenScale(track, '720p')).toBeCloseTo(1664 / 720)
+    expect(screenScale(track, '1080p')).toBeCloseTo(1664 / 1080)
+    expect(screenScale(track, 'native')).toBe(1)
+    expect(screenScale(track, 'auto')).toBe(1)
+    expect(screenScale({ getSettings: () => ({ width: 1470, height: 956 }) } as MediaStreamTrack, '720p')).toBeCloseTo(956 / 720)
+    expect(screenScale({ getSettings: () => ({ width: 1470, height: 956 }) } as MediaStreamTrack, '1080p')).toBe(1)
+
+    let params: RTCRtpSendParameters = { encodings: [{}], transactionId: '1', codecs: [], headerExtensions: [], rtcp: {} }
+    const sender = {
+      track, getParameters: () => structuredClone(params),
+      setParameters: async (value: RTCRtpSendParameters) => { params = structuredClone(value) },
+    } as unknown as RTCRtpSender
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: '720p', screenFps: 60 })
+    expect(params.encodings[0].scaleResolutionDownBy).toBeCloseTo(1664 / 720)
+    expect(params.encodings[0].maxFramerate).toBe(60)
+    await tuneSender(sender, 'screen', false, { ...DEFAULT_SETTINGS, screenResolution: 'native', screenFps: 60 })
+    expect(params.encodings[0].scaleResolutionDownBy).toBe(1)
   })
 
   it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
@@ -272,7 +301,7 @@ describe('call settings and live constraints', () => {
     expect(presentingCameraCap('full')).toBeUndefined()
   })
 
-  it('builds camera, mic, and screen constraints from settings and applies live updates', () => {
+  it('builds camera, mic, and screen constraints from settings and applies live updates', async () => {
     const settings = {
       ...DEFAULT_SETTINGS,
       cameraResolution: '720p' as const,
@@ -290,7 +319,7 @@ describe('call settings and live constraints', () => {
       echoCancellation: false, noiseSuppression: true, autoGainControl: false,
     })
     expect(screenConstraints({ platform: 'MacIntel', width: 1512, height: 982 }, settings)).toEqual({
-      width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 60, max: 60 },
+      frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
     })
     expect(screenConstraints({}, { ...settings, screenResolution: 'native' })).toEqual({
       frameRate: { ideal: 60, max: 60 }, resizeMode: { ideal: 'none' },
@@ -299,7 +328,13 @@ describe('call settings and live constraints', () => {
     const applied: MediaTrackConstraints[] = []
     const liveTrack = {
       readyState: 'live',
+      getSettings: () => ({ frameRate: 60 }),
       applyConstraints: async (c: MediaTrackConstraints) => { applied.push(c) },
+    } as unknown as MediaStreamTrack
+    const cappedScreenTrack = {
+      readyState: 'live',
+      getSettings: () => ({ frameRate: 30 }),
+      applyConstraints: async () => {},
     } as unknown as MediaStreamTrack
     const endedTrack = {
       readyState: 'ended',
@@ -313,6 +348,8 @@ describe('call settings and live constraints', () => {
     applyTrackConstraints(stream, settings, 'camera')
     applyTrackConstraints(stream, settings, 'mic')
     expect(applied).toEqual([cameraConstraintsFor(settings), micConstraintsFor(settings)])
+    expect(await applyTrackConstraints({ getVideoTracks: () => [cappedScreenTrack] } as unknown as MediaStream, settings, 'screen')).toBe(false)
+    expect(await applyTrackConstraints(stream, settings, 'screen')).toBe(true)
   })
 
   it('tunes mic bitrate, custom video bitrates, presenting heights, and codec overrides', async () => {

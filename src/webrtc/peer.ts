@@ -6,7 +6,7 @@ import { withStun, type RelayCredentials } from './ice'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
-  initialScreenRate, nextScreenRate, preferVideoCodecs, presentingCameraScale, tuneSender,
+  initialScreenRate, nextScreenRate, preferVideoCodecs, presentingCameraScale, screenScale, tuneSender,
 } from './quality'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
@@ -134,6 +134,11 @@ export class Peer {
             preferVideoCodecs(transceiver, codecPreferenceFor(role, this.settings.videoCodec, this.settings.screenPriority))
           }
           this.senders.set(role, transceiver)
+          if (role === 'screen') {
+            await tuneSender(transceiver.sender, 'screen', this.presenting, this.settings, this.screenRate.fps)
+          } else if (role === 'screenAudio') {
+            await configureScreenAudio(transceiver.sender)
+          }
         }
       }
     })
@@ -162,7 +167,8 @@ export class Peer {
     const rateChanged = previous.screenFps !== settings.screenFps || previous.screenPriority !== settings.screenPriority
     if (rateChanged) this.screenRate = initialScreenRate(settings)
     const senderChanged = previous.cameraBitrate !== settings.cameraBitrate ||
-      previous.screenBitrate !== settings.screenBitrate || rateChanged ||
+      previous.screenBitrate !== settings.screenBitrate ||
+      previous.screenResolution !== settings.screenResolution || rateChanged ||
       previous.presentingCameraHeight !== settings.presentingCameraHeight || previous.audioQuality !== settings.audioQuality
     this.settings = settings
     if (!codecChanged && !senderChanged) return
@@ -446,9 +452,12 @@ export class Peer {
     const previousRate = this.screenRate
     this.screenRate = nextScreenRate(previousRate, this.settings, next.availableMbps, report?.limitation === 'bandwidth')
     const targetFps = this.screenRate.fps
+    const scale = screenScale(screen.sender.track, this.settings.screenResolution)
     const screenEncoding = screen.sender.getParameters().encodings?.[0]
-    if (this.pc.signalingState === 'stable' && screenEncoding && screenEncoding.maxFramerate !== targetFps &&
-        (previousRate.fps !== targetFps || Date.now() - this.lastScreenTuningAttempt > 30_000)) {
+    const scaleChanged = Boolean(screenEncoding && Math.abs((screenEncoding.scaleResolutionDownBy ?? 1) - scale) > 0.01)
+    const fpsChanged = Boolean(screenEncoding && screenEncoding.maxFramerate !== targetFps &&
+      (previousRate.fps !== targetFps || Date.now() - this.lastScreenTuningAttempt > 30_000))
+    if (this.pc.signalingState === 'stable' && (scaleChanged || fpsChanged)) {
       this.lastScreenTuningAttempt = Date.now()
       await tuneSender(screen.sender, 'screen', this.presenting, this.settings, targetFps)
       if (this.closed) return
@@ -495,11 +504,21 @@ export class Peer {
       const role = transceiver.mid === null ? undefined : this.roles[transceiver.mid]
       if (role && transceiver.receiver.track.readyState === 'live') tracks[role] = transceiver.receiver.track
     }
-    const stats = { ...this.stats, video: this.stats.video.map(video => ({
-      ...video,
-      role: video.mid && (video.direction === 'Received' ? this.roles[video.mid] :
-        [...this.senders].find(([, sender]) => sender.mid === video.mid)?.[0]),
-    })) }
+    const stats = { ...this.stats, video: this.stats.video.map(video => {
+      const outgoing = video.direction === 'Sent' && video.mid !== undefined
+        ? [...this.senders].find(([, sender]) => sender.mid === video.mid) : undefined
+      const role = video.mid && (video.direction === 'Received' ? this.roles[video.mid] : outgoing?.[0])
+      const encoding = role === 'screen' ? outgoing?.[1].sender.getParameters().encodings?.[0] : undefined
+      return {
+        ...video,
+        role,
+        ...(encoding ? { sendSettings: {
+          maxFps: encoding.maxFramerate,
+          maxMbps: encoding.maxBitrate === undefined ? undefined : encoding.maxBitrate / 1_000_000,
+          scale: encoding.scaleResolutionDownBy,
+        } } : {}),
+      }
+    }) }
     const screenFpsCap = this.senders.get('screen')?.sender.track &&
       this.screenRate.fps < (this.settings.screenFps === 'auto' ? 60 : this.settings.screenFps)
       ? this.screenRate.fps : undefined

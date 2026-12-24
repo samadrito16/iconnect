@@ -3,6 +3,7 @@ export type VideoStat = {
   fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
   limitation?: 'cpu' | 'bandwidth'
   capture?: { width?: number; height?: number; fps?: number }
+  sendSettings?: { maxFps?: number; maxMbps?: number; scale?: number }
 }
 export type ConnectionStats = {
   rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; relayTransport?: string; video: VideoStat[]

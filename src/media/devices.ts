@@ -1,16 +1,9 @@
-import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit, type ScreenResolution } from '../settings'
+import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit } from '../settings'
 
 const cameraSizes: Record<CameraResolution, { width: number; height: number }> = {
   '480p': { width: 854, height: 480 },
   '720p': { width: 1280, height: 720 },
   '1080p': { width: 1920, height: 1080 },
-}
-
-const screenSizes: Record<Exclude<ScreenResolution, 'auto' | 'native'>, { width: number; height: number }> = {
-  '1080p': { width: 1920, height: 1080 },
-  '1440p': { width: 2560, height: 1440 },
-  macbook: { width: 2560, height: 1600 },
-  '4k': { width: 3840, height: 2160 },
 }
 
 function fpsConstraint(fps: FpsLimit) {
@@ -76,12 +69,9 @@ function isMacOS(env: ScreenEnvironment) {
 /** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
   const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
-  if (settings.screenResolution === 'native') {
-    return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
-  }
   if (settings.screenResolution !== 'auto') {
-    const { width, height } = screenSizes[settings.screenResolution]
-    return { width: { ideal: width }, height: { ideal: height }, frameRate }
+    // Capture at full source size; fixed output presets scale cleanly at the RTP sender.
+    return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
   }
   const current: ScreenEnvironment = env ?? {
     platform: typeof navigator !== 'undefined' ? navigator.platform : undefined,
@@ -128,7 +118,16 @@ export function applyTrackConstraints(
   return Promise.all(tracks.filter(track => track.readyState === 'live').map(async track => {
     if (kind === 'screen') applyScreenContentHint(track, settings)
     if (typeof track.applyConstraints !== 'function') return false
-    try { await track.applyConstraints(constraints); return true } catch { return false }
+    try {
+      await track.applyConstraints(constraints)
+      if (kind === 'screen' && settings.screenFps !== 'auto') {
+        const actualFps = track.getSettings?.().frameRate
+        if (typeof actualFps === 'number' && Math.abs(actualFps - settings.screenFps) > 5) return false
+      }
+      return true
+    } catch {
+      return false
+    }
   })).then(results => results.every(Boolean))
 }
 

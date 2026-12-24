@@ -1,4 +1,4 @@
-export type ScreenResolution = 'auto' | 'native' | '1080p' | '1440p' | 'macbook' | '4k'
+export type ScreenResolution = 'auto' | 'native' | '720p' | '1080p' | '1440p' | 'macbook' | '4k'
 export type CameraResolution = '480p' | '720p' | '1080p'
 export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
 export type FpsLimit = 'auto' | 15 | 30 | 60
@@ -42,7 +42,18 @@ export const DEFAULT_SETTINGS: CallSettings = {
 
 export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
 
-const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '1080p', '1440p', 'macbook', '4k']
+const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '720p', '1080p', '1440p', 'macbook', '4k']
+const screenSizes = {
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 },
+  '1440p': { width: 2560, height: 1440 },
+  macbook: { width: 2560, height: 1600 },
+  '4k': { width: 3840, height: 2160 },
+} as const
+
+export function screenTargetSize(resolution: ScreenResolution) {
+  return resolution === 'auto' || resolution === 'native' ? undefined : screenSizes[resolution]
+}
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
 const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
 const fpsLimits: readonly FpsLimit[] = ['auto', 15, 30, 60]

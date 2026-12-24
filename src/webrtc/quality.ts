@@ -1,6 +1,6 @@
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, type CallSettings,
-  type PresentingCameraHeight, type ScreenPriority, type VideoCodecPreference,
+  DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
+  type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 export const MAX_VIDEO_BITRATE = 10_000_000
@@ -26,18 +26,19 @@ export const screenTargetFps = (settings: CallSettings) => settings.screenFps ==
 export type ScreenRateState = { fps: number; candidate?: number; samples: number }
 export const initialScreenRate = (settings: CallSettings): ScreenRateState => ({ fps: screenTargetFps(settings), samples: 0 })
 
-// Give text a chance to remain sharp when the browser reports sustained congestion.
-// Recovery is slower than reduction to avoid oscillating as the bandwidth estimate changes.
+// Only throttle auto-FPS under severe congestion; explicit FPS choices stay untouched.
 export function nextScreenRate(
   previous: ScreenRateState, settings: CallSettings, availableMbps?: number, bandwidthLimited = false,
 ): ScreenRateState {
+  if (settings.screenFps !== 'auto' || settings.screenPriority === 'motion') {
+    return initialScreenRate(settings)
+  }
   const target = screenTargetFps(settings)
-  if (settings.screenPriority === 'motion') return initialScreenRate(settings)
   const constrained = bandwidthLimited || previous.fps < target
   let desired: number = target
   if (constrained && availableMbps !== undefined) {
     const ceiling = availableMbps < 0.35 ? 2 : availableMbps < 0.8 ? 5 :
-      availableMbps < 1.5 ? 10 : availableMbps < 3 ? 15 : availableMbps < 6 ? 30 : 60
+      availableMbps < 1.5 ? 10 : 60
     desired = Math.min(target, ceiling)
   } else if (bandwidthLimited && availableMbps === undefined) {
     return previous
@@ -106,6 +107,16 @@ export function presentingCameraScale(
   return Math.max(1, Math.min(settings.width, settings.height) / targetHeight)
 }
 
+export function screenScale(track: MediaStreamTrack | null | undefined, resolution: ScreenResolution) {
+  const target = screenTargetSize(resolution)
+  const source = track?.getSettings?.()
+  if (!target || !source?.width || !source?.height) return 1
+  const portrait = source.height > source.width
+  const width = portrait ? target.height : target.width
+  const height = portrait ? target.width : target.height
+  return Math.max(1, source.width / width, source.height / height)
+}
+
 export async function tuneSender(
   sender: RTCRtpSender,
   role: 'camera' | 'screen' | 'mic',
@@ -128,11 +139,12 @@ export async function tuneSender(
     : throttledCamera && cap
       ? Math.min(settings.cameraBitrate, cap)
       : settings.cameraBitrate
+  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution) : 1
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
     if (role === 'screen') {
       encoding.maxFramerate = screenFps
-      if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
+      if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
     } else if (throttledCamera) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
       encoding.scaleResolutionDownBy = presentingCameraScale(sender.track, settings.presentingCameraHeight)
@@ -150,7 +162,10 @@ export async function tuneSender(
     const fallback = sender.getParameters()
     for (const encoding of fallback.encodings ?? []) {
       encoding.maxBitrate = maxBitrate
-      if (role === 'screen') encoding.maxFramerate = screenFps
+      if (role === 'screen') {
+        encoding.maxFramerate = screenFps
+        if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
+      }
     }
     if (!fallback.encodings?.length) return
     try { await sender.setParameters(fallback) }

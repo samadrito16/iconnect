@@ -10,6 +10,7 @@ type Option<T extends string | number> = { value: T; label: string }
 const screenResolutionOptions: Option<ScreenResolution>[] = [
   { value: 'auto', label: 'Auto (1440p / MacBook)' },
   { value: 'native', label: 'Native (source size)' },
+  { value: '720p', label: '720p (1280 × 720)' },
   { value: '1080p', label: '1080p (1920 × 1080)' },
   { value: '1440p', label: '1440p (2560 × 1440)' },
   { value: 'macbook', label: 'MacBook (2560 × 1600)' },
