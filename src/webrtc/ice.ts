@@ -1,5 +1,10 @@
-import { manualTurn, turnEndpoint } from '../config'
+import { stun, turnEndpoint } from '../config'
 import type { RoomConnection } from '../firebase/room'
+
+export function withStun(servers: RTCIceServer[]) {
+  const urls = servers.flatMap(server => typeof server.urls === 'string' ? [server.urls] : server.urls)
+  return urls.includes('stun:stun.turnix.io:3478') ? servers : [...stun, ...servers]
+}
 
 export class RelayCredentials {
   private cached?: { iceServers: RTCIceServer[]; expiresAt: number }
@@ -7,16 +12,10 @@ export class RelayCredentials {
   private controller = new AbortController()
   constructor(private room: RoomConnection) {}
 
-  get available() { return Boolean(turnEndpoint || manualTurn.length) }
-
-  get initial(): RTCIceServer[] {
-    if (!turnEndpoint) return manualTurn
-    if (this.cached && this.cached.expiresAt > Date.now() + 60_000) return this.cached.iceServers
-    return []
-  }
+  get available() { return Boolean(turnEndpoint) }
 
   get() {
-    if (!turnEndpoint) return Promise.resolve(manualTurn)
+    if (!turnEndpoint) return Promise.resolve([])
     if (this.cached && this.cached.expiresAt > Date.now() + 60_000) {
       return Promise.resolve(this.cached.iceServers)
     }

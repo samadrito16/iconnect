@@ -23,6 +23,8 @@ jobs:
           npm ci --prefix desktop
       - name: Read public Firebase web configuration
         run: node desktop/read-public-config.mjs
+        env:
+          ICONNECT_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT }}
       - name: Build renderer
         run: npm --prefix desktop run build:renderer
       - name: Package Windows x64

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildManualTurn, expandTurnUrls, manualTurn, stun } from '../../src/config'
+import { stun } from '../../src/config'
+import { withStun } from '../../src/webrtc/ice'
 import { decodeSignal } from '../../src/firebase/signals'
 import {
   applyTrackConstraints, cameraConstraintsFor, macbookScreenConstraints,
@@ -400,25 +401,13 @@ describe('codec preferences and CPU fallback', () => {
 })
 
 describe('TURN and STUN configuration', () => {
-  it('expands bare turn: URLs to UDP and TCP and preserves explicit transports', () => {
-    expect(expandTurnUrls('turn:free.expressturn.com:3478')).toEqual([
-      'turn:free.expressturn.com:3478?transport=udp',
-      'turn:free.expressturn.com:3478?transport=tcp',
-    ])
-    expect(expandTurnUrls('turn:a.example:3478?transport=tcp, turns:b.example:443')).toEqual([
-      'turn:a.example:3478?transport=tcp',
-      'turns:b.example:443',
-    ])
-    expect(buildManualTurn('turn:free.expressturn.com:3478', 'user', 'pass')).toEqual([{
-      urls: [
-        'turn:free.expressturn.com:3478?transport=udp',
-        'turn:free.expressturn.com:3478?transport=tcp',
-      ],
-      username: 'user',
-      credential: 'pass',
-    }])
-    expect(buildManualTurn('', 'user', 'pass')).toEqual([])
-    expect(stun[0].urls).toEqual(['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'])
-    expect(manualTurn).toEqual([])
+  it('uses Turnix STUN without duplicating it in the provider response', () => {
+    const servers: RTCIceServer[] = [
+      { urls: 'stun:stun.turnix.io:3478' },
+      { urls: ['turn:region.turnix.io:3478'], username: 'test', credential: 'test' },
+    ]
+    expect(stun).toEqual([{ urls: 'stun:stun.turnix.io:3478' }])
+    expect(withStun(servers)).toEqual(servers)
+    expect(withStun(servers.slice(1))).toEqual([...stun, servers[1]])
   })
 })

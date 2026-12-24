@@ -33,6 +33,12 @@ if (!/^AIza[\w-]{30,}$/.test(firebase.apiKey) ||
     !/^1:\d+:web:[0-9a-f]+$/.test(firebase.appId)) {
   throw new Error('Public Firebase configuration failed validation')
 }
+const turnEndpoint = process.env.ICONNECT_TURN_ENDPOINT || ''
+if (turnEndpoint) {
+  const url = new URL(turnEndpoint)
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+      url.pathname !== '/turn-credentials') throw new Error('Invalid public TURN endpoint URL')
+}
 const output = process.argv[2] ?? new URL('./renderer-config.json', import.meta.url)
-await writeFile(output, JSON.stringify({ firebase, webInviteUrl: site }), { mode: 0o600 })
+await writeFile(output, JSON.stringify({ firebase, webInviteUrl: site, turnEndpoint }), { mode: 0o600 })
 console.log('Prepared desktop configuration from the public site.')

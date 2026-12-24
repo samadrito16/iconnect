@@ -6,5 +6,6 @@
     "projectId": "",
     "appId": ""
   },
-  "webInviteUrl": ""
+  "webInviteUrl": "",
+  "turnEndpoint": ""
 }

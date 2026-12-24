@@ -2,7 +2,7 @@ import { stun } from '../config'
 import { newRoom } from '../room'
 import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../firebase/signals'
 import type { RoomConnection } from '../firebase/room'
-import type { RelayCredentials } from './ice'
+import { withStun, type RelayCredentials } from './ice'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
@@ -49,7 +49,7 @@ export class Peer {
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
-    const initialIce = [...stun, ...relay.initial]
+    const initialIce = stun
     this.relayConfiguration = JSON.stringify(initialIce)
     this.pc = new RTCPeerConnection({
       iceServers: initialIce,
@@ -77,7 +77,15 @@ export class Peer {
     this.pc.oniceconnectionstatechange = () => this.connectionChanged()
     this.samples = setInterval(() => this.queue(() => this.sample()), 2000)
     this.scheduleRetry(12_000)
-    if (initialIce.length > stun.length) this.renew = setInterval(() => this.renewRelay(), 60_000)
+    if (relay.available) {
+      this.tasks = relay.get().then(servers => {
+        if (this.closed) return
+        const iceServers = withStun(servers)
+        this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers })
+        this.relayConfiguration = JSON.stringify(iceServers)
+      }).catch(() => {})
+      this.renew = setInterval(() => this.renewRelay(), 60_000)
+    }
   }
 
   setTracks(tracks: MediaTracks) {
@@ -159,7 +167,7 @@ export class Peer {
       let iceServers = this.pc.getConfiguration().iceServers ?? stun
       if (this.relay.available) {
         try {
-          iceServers = [...stun, ...await this.relay.get()]
+          iceServers = withStun(await this.relay.get())
         } catch {
           // Retry with the configured servers if fresh TURN credentials are unavailable.
         }
@@ -177,7 +185,7 @@ export class Peer {
           const signature = JSON.stringify(iceServers)
           if (signature !== this.relayConfiguration) {
             try {
-              this.pc.setConfiguration({ iceServers })
+              this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers })
               this.relayConfiguration = signature
             } catch {
               // Continue with ICE restart if dynamic configuration update is rejected.
@@ -203,6 +211,7 @@ export class Peer {
     this.cancelRetry()
     clearInterval(this.samples)
     clearInterval(this.renew)
+    this.relay.close()
     this.pc.close()
   }
 
@@ -424,12 +433,12 @@ export class Peer {
   private renewRelay() {
     if (this.closed) return
     void this.relay.get().then(servers => this.queue(() => {
-      const desired = [...stun, ...servers]
+      const desired = withStun(servers)
       const signature = JSON.stringify(desired)
       if (signature !== this.relayConfiguration) {
-        this.pc.setConfiguration({ iceServers: desired })
+        this.pc.setConfiguration({ ...this.pc.getConfiguration(), iceServers: desired })
         this.relayConfiguration = signature
-        this.pc.restartIce()
+        if (!this.isHealthy() || this.stats.route === 'Relay') this.pc.restartIce()
       }
     })).catch(() => {})
   }

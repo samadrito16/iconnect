@@ -1,11 +1,19 @@
 const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, net, protocol, session, systemPreferences } = require('electron')
 const { join } = require('node:path')
+const { readFileSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { roomFromLink } = require('./links.cjs')
 
 const origin = 'iconnect-app://local'
 const home = `${origin}/`
 const renderer = join(__dirname, 'renderer')
+let turnOrigin = ''
+try {
+  const { turnEndpoint } = JSON.parse(readFileSync(join(renderer, 'turn-endpoint.json'), 'utf8'))
+  const url = new URL(turnEndpoint)
+  if (url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/turn-credentials' &&
+      !url.search && !url.hash) turnOrigin = url.origin
+} catch { /* No relay endpoint configured. */ }
 let mainWindow
 let pendingRoom = process.argv.map(roomFromLink).find(Boolean)
 let openingInvite = false
@@ -13,7 +21,7 @@ let picker
 let ready = false
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'iconnect-app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: 'iconnect-app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ])
 
 function localPage(url) {
@@ -49,7 +57,7 @@ async function serveLocal(request) {
     "img-src 'self' data:",
     "font-src 'self'",
     "media-src 'self' blob:",
-    "connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app",
+    `connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app ${turnOrigin}`,
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'none'",

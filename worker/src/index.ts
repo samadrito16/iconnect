@@ -1,5 +1,5 @@
 import { seats, validRoom, type Seat } from '../../src/room'
-import { issueCredentials } from './credentials'
+import { issueCredentials, TurnixError } from './credentials'
 import { checkSeat, verifyUser } from './membership'
 
 interface Limit { limit(value: { key: string }): Promise<{ success: boolean }> }
@@ -7,8 +7,7 @@ export interface Env {
   APP_ORIGIN: string
   FIREBASE_PROJECT_ID: string
   FIREBASE_DATABASE_URL: string
-  TURN_KEY_ID?: string
-  TURN_KEY_API_TOKEN?: string
+  TURNIX_API_TOKEN?: string
   SOURCE_LIMIT: Limit
   MEMBER_LIMIT: Limit
 }
@@ -22,8 +21,9 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     Vary: 'Origin',
   })
   const reply = (status: number, data: object) => new Response(JSON.stringify(data), { status, headers })
-  if (!env.APP_ORIGIN || request.headers.get('Origin') !== env.APP_ORIGIN) return reply(403, { error: 'Origin denied' })
-  headers.set('Access-Control-Allow-Origin', env.APP_ORIGIN)
+  const origin = request.headers.get('Origin')
+  if (!env.APP_ORIGIN || (origin !== env.APP_ORIGIN && origin !== 'iconnect-app://local')) return reply(403, { error: 'Origin denied' })
+  headers.set('Access-Control-Allow-Origin', origin)
   if (new URL(request.url).pathname !== '/turn-credentials') return reply(404, { error: 'Unknown endpoint' })
   if (request.method === 'OPTIONS') {
     headers.set('Access-Control-Allow-Methods', 'POST')
@@ -31,7 +31,7 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     return new Response(null, { status: 204, headers })
   }
   if (request.method !== 'POST') return reply(405, { error: 'Use POST' })
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return reply(503, { error: 'TURN disabled' })
+  if (!env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
 
   const source = request.headers.get('CF-Connecting-IP') ?? 'unknown'
   const token = request.headers.get('Authorization')?.match(/^Bearer ([\w.-]{20,4096})$/)?.[1]
@@ -67,11 +67,21 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   try {
     const memberResult = await env.MEMBER_LIMIT.limit({ key: uid })
     if (!memberResult.success) return reply(429, { error: 'Too many requests' })
+  } catch {
+    return reply(502, { error: 'Rate limiter unavailable' })
+  }
+  try {
     if (!await deps.checkSeat(env.FIREBASE_DATABASE_URL, token, input.room, input.seat as Seat, uid)) {
       return reply(403, { error: 'Room membership required' })
     }
-    return reply(200, await deps.issueCredentials(env.TURN_KEY_ID, env.TURN_KEY_API_TOKEN))
-  } catch {
+  } catch (error) {
+    const detail = error instanceof Error && /^database-(url|fetch|http-\d{3})$/.test(error.message) ? error.message : 'unknown'
+    return reply(502, { error: 'Room verification unavailable', detail })
+  }
+  try {
+    return reply(200, await deps.issueCredentials(env.TURNIX_API_TOKEN, { source, room: input.room, uid }))
+  } catch (error) {
+    if (error instanceof TurnixError && error.status === 429) return reply(503, { error: 'TURN usage limit reached' })
     return reply(502, { error: 'TURN temporarily unavailable' })
   }
 }

@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -32,6 +33,10 @@ if (!/\.(firebaseio\.com|firebasedatabase\.app)$/.test(database.hostname) || dat
 database.protocol = 'wss:'
 firebase.databaseURL = database.href
 const webInviteUrl = config.webInviteUrl ? httpsUrl(config.webInviteUrl, 'webInviteUrl').href : ''
+const turnEndpoint = config.turnEndpoint ? httpsUrl(config.turnEndpoint, 'turnEndpoint').href : ''
+if (turnEndpoint && new URL(turnEndpoint).pathname !== '/turn-credentials') {
+  throw new Error('Set turnEndpoint to the Worker /turn-credentials URL.')
+}
 
 await build({
   root,
@@ -41,7 +46,8 @@ await build({
   base: './',
   plugins: [react(), tailwindcss()],
   define: {
-    __ICONNECT_DESKTOP_CONFIG__: JSON.stringify({ firebase, webInviteUrl }),
+    __ICONNECT_DESKTOP_CONFIG__: JSON.stringify({ firebase, webInviteUrl, turnEndpoint }),
   },
   build: { outDir, emptyOutDir: true },
 })
+await writeFile(join(outDir, 'turn-endpoint.json'), JSON.stringify({ turnEndpoint }))

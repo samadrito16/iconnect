@@ -5,7 +5,7 @@ const origin = 'https://call.example'
 const allow = { limit: async () => ({ success: true }) }
 const env: Env = {
   APP_ORIGIN: origin, FIREBASE_DATABASE_URL: 'https://demo.firebaseio.com', FIREBASE_PROJECT_ID: 'demo',
-  TURN_KEY_API_TOKEN: 'test', TURN_KEY_ID: 'test', SOURCE_LIMIT: allow, MEMBER_LIMIT: allow,
+  TURNIX_API_TOKEN: 'test', SOURCE_LIMIT: allow, MEMBER_LIMIT: allow,
 }
 function request(from = origin, token = 'a'.repeat(40)) {
   return new Request('https://worker.example/turn-credentials', {
@@ -49,6 +49,7 @@ it('issues expiring credentials with no caching and handles provider failure', a
   expect(result.status).toBe(200)
   expect(result.headers.get('Cache-Control')).toBe('no-store')
   expect((await result.json()).expiresAt).toBeGreaterThan(Date.now())
+  expect(deps.issueCredentials).toHaveBeenCalledWith('test', { source: 'unknown', room: 'a'.repeat(32), uid: 'member' })
   deps.issueCredentials.mockRejectedValueOnce(new Error('provider error'))
   expect((await handle(request(), env, deps)).status).toBe(502)
 })

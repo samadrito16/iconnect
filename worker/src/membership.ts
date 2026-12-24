@@ -40,13 +40,18 @@ export async function verifyUser(token: string, project: string) {
 export async function checkSeat(database: string, token: string, room: string, seat: Seat, uid: string) {
   const endpoint = new URL(database)
   if (endpoint.protocol !== 'https:' || !/\.(firebaseio\.com|firebasedatabase\.app)$/.test(endpoint.hostname)) {
-    throw new Error('Invalid Firebase database URL')
+    throw new Error('database-url')
   }
   endpoint.pathname = `/rooms/${room}/seats/${seat}.json`
   endpoint.searchParams.set('auth', token)
-  const response = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(5000) })
+  let response: Response
+  try {
+    response = await fetch(endpoint.toString(), { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  } catch {
+    throw new Error('database-fetch')
+  }
   if (response.status === 401 || response.status === 403) return false
-  if (!response.ok) throw new Error('Firebase is unavailable')
+  if (!response.ok) throw new Error(`database-http-${response.status}`)
   const member = await response.json() as { uid?: string } | null
   return member?.uid === uid
 }

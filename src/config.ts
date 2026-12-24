@@ -2,6 +2,7 @@ const env = import.meta.env
 declare const __ICONNECT_DESKTOP_CONFIG__: {
   firebase: { apiKey: string; authDomain: string; databaseURL: string; projectId: string; appId: string }
   webInviteUrl: string
+  turnEndpoint?: string
 }
 const desktop = typeof __ICONNECT_DESKTOP_CONFIG__ === 'undefined' ? undefined : __ICONNECT_DESKTOP_CONFIG__
 export const desktopApp = Boolean(desktop)
@@ -20,42 +21,23 @@ export const firebaseConfig = emulator ? {
 }
 
 export const stun: RTCIceServer[] = emulator ? [] : [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.turnix.io:3478' },
 ]
 
-const turn = env.DEV && env.MODE === 'development' && !desktop
-  ? [env.VITE_TURN_URL, env.VITE_TURN_USERNAME, env.VITE_TURN_CREDENTIAL]
-  : []
-
-export function expandTurnUrls(rawUrl: string) {
-  return rawUrl.split(',').map(item => item.trim()).filter(Boolean).flatMap(url =>
-    /^turn:/i.test(url) && !/\?transport=/i.test(url)
-      ? [`${url}?transport=udp`, `${url}?transport=tcp`]
-      : [url],
-  )
-}
-
-export function buildManualTurn(url?: string, username?: string, credential?: string): RTCIceServer[] {
-  if (!url || !username || !credential) return []
-  const urls = expandTurnUrls(url)
-  return urls.length ? [{ urls, username, credential }] : []
-}
-
-export const turnEndpoint: string | undefined = emulator || desktop ? undefined : env.VITE_TURN_ENDPOINT
-export const manualTurn: RTCIceServer[] = turnEndpoint ? [] : buildManualTurn(turn[0], turn[1], turn[2])
+export const turnEndpoint: string | undefined = emulator ? undefined : desktop?.turnEndpoint || env.VITE_TURN_ENDPOINT
 
 export function setupError() {
   if (!firebaseConfig.apiKey || !firebaseConfig.projectId || !firebaseConfig.databaseURL) {
     return 'Firebase configuration is missing. Follow the README to set up this app.'
   }
-  if (!turnEndpoint && turn.some(Boolean) && !turn.every(Boolean)) {
-    return 'Provide all three manual TURN settings or leave them blank.'
-  }
-  if (turnEndpoint && !/^https:\/\//.test(turnEndpoint)) {
-    return 'The TURN credential endpoint must use HTTPS.'
-  }
-  if (!turnEndpoint && turn[0] && !expandTurnUrls(turn[0]).every(url => /^turns?:/.test(url))) {
-    return 'The manual TURN URL must begin with turn: or turns:.'
+  if (turnEndpoint) {
+    let url: URL
+    try { url = new URL(turnEndpoint) } catch { return 'The TURN credential endpoint must be a valid URL.' }
+    const localDev = env.DEV && !desktop && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
+    if ((!localDev && url.protocol !== 'https:') || url.username || url.password ||
+        url.pathname !== '/turn-credentials' || url.search || url.hash) {
+      return 'The TURN credential endpoint must be an HTTPS /turn-credentials URL.'
+    }
   }
   return undefined
 }

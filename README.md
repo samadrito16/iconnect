@@ -29,14 +29,14 @@ In a second terminal, run:
 npm run dev:emulator
 ```
 
-Open the localhost URL printed by Vite. Create a room and use its invite link in another browser or an incognito window. The emulator mode uses the local Auth and Realtime Database emulators. It does not require a Firebase account. Google STUN and TURN are disabled in emulator mode.
+Open the localhost URL printed by Vite. Create a room and use its invite link in another browser or an incognito window. The emulator mode uses the local Auth and Realtime Database emulators. It does not require a Firebase account. External STUN and TURN are disabled in emulator mode.
 
 ## Connect a Firebase project
 
 1. Create a Firebase project on the Spark plan and register a web app.
 2. Enable the **Anonymous** sign-in provider under Authentication.
 3. Create a Realtime Database in locked mode. Copy the exact database URL for its region.
-4. Copy `.env.example` to `.env.local`. Fill in the five Firebase values using the web app configuration and the database URL. Leave the TURN fields empty for direct connections.
+4. Copy `.env.example` to `.env.local`. Fill in the five Firebase values using the web app configuration and the database URL. Leave the TURN endpoint empty until the private Worker is deployed.
 5. Authenticate the Firebase CLI and deploy the rules to your project. Replace `YOUR_PROJECT_ID` with the project ID you configured.
 
 ```sh
@@ -53,25 +53,29 @@ Run `npm run build` to create `dist/`. For Cloudflare Pages, use `npm run build`
 
 Open the HTTPS site on the laptop and send the invite link to the phone. A phone cannot use its camera or microphone from an ordinary HTTP address on your LAN. Localhost is a secure-context exception on the device that serves the app. See the [browser media capture requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia).
 
-## Optional Cloudflare TURN fallback
+## Turnix relay
 
-The default build attempts direct connectivity with the [Google STUN endpoint](https://webrtc.org/getting-started/peer-connections) `stun:stun.l.google.com:19302`. Some mobile or restricted networks require a relay.
+iConnect uses [Turnix](https://turnix.io/docs/getting-started/quickstart) for STUN and temporary TURN credentials. Direct connections are preferred by WebRTC. Restricted networks may need the relay. Without a configured credential endpoint, the app can still attempt direct connections.
 
-1. Create a Realtime TURN key in Cloudflare and keep the key secret private.
-2. Set `APP_ORIGIN` to your frontend's exact HTTPS origin, without a trailing slash. Set `FIREBASE_PROJECT_ID` and `FIREBASE_DATABASE_URL` to the same values used by the frontend in `worker/wrangler.jsonc`. The two rate-limit namespace IDs should be unique within your account.
-3. From the project directory, configure Worker secrets and deploy the Worker.
+The Cloudflare Worker in `worker/` hosts the private credential endpoint. It verifies the Firebase identity and room seat, rate-limits requests and calls Turnix from the server. The Turnix API token must stay in a Worker secret. Never put it in a Vite variable, desktop configuration or GitHub.
+
+1. Set `APP_ORIGIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_DATABASE_URL` in `worker/wrangler.jsonc` to match your deployment. Use distinct rate-limit namespace IDs within the Cloudflare account.
+2. Sign in and deploy the Worker. Enter the Turnix project API token when prompted for the secret.
 
 ```sh
-npx wrangler secret put TURN_KEY_ID --config worker/wrangler.jsonc
-npx wrangler secret put TURN_KEY_API_TOKEN --config worker/wrangler.jsonc
+npx wrangler login
 npx wrangler deploy --config worker/wrangler.jsonc
+npx wrangler secret put TURNIX_API_TOKEN --config worker/wrangler.jsonc
 ```
 
-4. Set `VITE_TURN_ENDPOINT` to the deployed Worker URL with `/turn-credentials` appended, then rebuild the frontend. For GitHub Pages, set it as a repository Actions variable. The Worker verifies the Firebase identity and seat, applies rate limits and issues credentials that last 20 minutes. Connected peers periodically renew credentials when needed.
+3. Set `VITE_TURN_ENDPOINT` to the Worker HTTPS URL ending in `/turn-credentials`, then rebuild. For GitHub Pages, set the URL as the repository Actions variable `VITE_TURN_ENDPOINT` and run the Pages workflow. The URL is public and contains no secret.
+4. For a desktop build, set `turnEndpoint` in the local `desktop/renderer-config.json` to the same URL. The Worker accepts the desktop app origin as well as the configured web origin.
 
-For a short local test with a provider such as ExpressTURN, save `VITE_TURN_URL`, `VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the gitignored `.env.development.local` file and run `npm run dev`. Include the `turn:` scheme in the URL. The development server exposes those credentials to its browser clients, so keep the server local. A connected call shows **Relay** in the `?stats=1` overlay when it uses TURN. Production builds use `VITE_TURN_ENDPOINT` to obtain credentials at runtime. [Cloudflare credential documentation](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
+The Worker issues one-hour credentials. The app refreshes them when needed. If the usage limit is reached, relay issuance stops until the provider allows it again. Check the [Turnix plan limits](https://turnix.io/docs/concepts/usage-limits) and monitor usage. A connection using the relay shows **Relay** in the `?stats=1` overlay.
 
-**Cost.** The default uses static hosting and Firebase signaling within their free-tier limits. Firebase Spark lists 100 concurrent Realtime Database connections, 1 GB stored and 10 GB downloaded per month. Cloudflare's optional relay has a shared 1,000 GB monthly Realtime egress allowance and charges $0.05 per additional GB. Rate limits protect issuance and do not cap egress. Monitor usage if you enable the relay. [Firebase pricing](https://firebase.google.com/pricing). [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/).
+For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.vars` file. Run the Worker with `npx wrangler dev --config worker/wrangler.jsonc --var APP_ORIGIN:http://localhost:5173`. Set `VITE_TURN_ENDPOINT=http://localhost:8787/turn-credentials` in `.env.local` and run `npm run dev`. Use a real Firebase project for this test. Emulator mode does not call the Worker.
+
+**Cost.** Firebase and Worker hosting have their own plan limits. Check the [Firebase pricing](https://firebase.google.com/pricing), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and Turnix dashboard before enabling paid plans. Rate limits restrict credential issuance and do not cap relay traffic.
 
 ## Call behavior
 
@@ -91,7 +95,7 @@ For a short local test with a provider such as ExpressTURN, save `VITE_TURN_URL`
 | Camera is blurry | Check available upload bandwidth and camera settings. Small rooms and reliable uplinks reduce pressure on the device. |
 | Share button unavailable | Wait for the presenter to finish or open the room in a desktop browser with display capture support. |
 | No shared audio | Select a source with browser audio support and enable the audio option in the picker when available. |
-| TURN unavailable | Check the Worker origin, Firebase project, database URL and key configuration. |
+| TURN unavailable | Check the Worker origin, Firebase project, database URL and Turnix Worker secret configuration. |
 
 ## Verification
 

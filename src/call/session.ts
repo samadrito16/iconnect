@@ -23,7 +23,6 @@ export const initialView = (): CallView => ({
 export class CallSession {
   private view = initialView()
   private room?: RoomConnection
-  private relay?: RelayCredentials
   private peers = new Map<string, Peer>()
   private closed = false
   private reconnectTimer?: ReturnType<typeof setTimeout>
@@ -94,12 +93,9 @@ export class CallSession {
         }
       }
       this.retries = 0
-      const relay = new RelayCredentials(room)
-      this.relay = relay
-      if (relay.available && !relay.initial.length) void relay.get().catch(() => {})
       this.update({ uid, presenter, stage: 'In call', notice })
       room.watch(roster => {
-        if (this.room === joiningRoom && !this.closed) this.setRoster(roster, joiningRoom, relay)
+        if (this.room === joiningRoom && !this.closed) this.setRoster(roster, joiningRoom)
       }, presenter => {
         if (this.room === room && !this.closed) this.update({ presenter })
       })
@@ -216,7 +212,7 @@ export class CallSession {
     void this.room?.leave()
   }
 
-  private setRoster(roster: Roster, room: RoomConnection, relay: RelayCredentials) {
+  private setRoster(roster: Roster, room: RoomConnection) {
     const ids = new Set(seats.map(seat => roster[seat]?.uid).filter(Boolean))
     const views = { ...this.view.peers }
     for (const [uid, peer] of this.peers) {
@@ -228,7 +224,7 @@ export class CallSession {
     this.update({ roster, peers: views })
     for (const member of Object.values(roster)) {
       if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
-      const peer = new Peer(room, this.view.uid, member.uid, relay, view => {
+      const peer = new Peer(room, this.view.uid, member.uid, new RelayCredentials(room), view => {
         if (this.peers.get(member.uid) === peer) this.update({ peers: { ...this.view.peers, [member.uid]: view } })
       }, this.settings)
       this.peers.set(member.uid, peer)
@@ -296,7 +292,6 @@ export class CallSession {
   }
 
   private clearPeers() {
-    this.relay?.close()
     this.peers.forEach(peer => peer.close())
     this.peers.clear()
   }
