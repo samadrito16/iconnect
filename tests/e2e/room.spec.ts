@@ -272,6 +272,47 @@ test('the opt-in overlay updates with live camera and screen stats', async ({ br
 
 type VideoPressure = { peers: Set<RTCPeerConnection>; samples: number }
 
+test('changing the codec during screen sharing changes the negotiated video codec', async ({ browser, baseURL }) => {
+  test.setTimeout(75_000)
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  const supported = await presenter.evaluate(() =>
+    RTCRtpSender.getCapabilities('video')?.codecs.map(codec => codec.mimeType.toLowerCase()) ?? [])
+  const codecs = (['H264', 'VP9', 'AV1'] as const).filter(codec => supported.includes(`video/${codec.toLowerCase()}`))
+  test.skip(codecs.length < 2, 'At least two screen codecs must be available in this browser.')
+  await presenter.evaluate(() => {
+    const peers = new Set<RTCPeerConnection>()
+    Object.assign(window, { codecTestPeers: peers })
+    const getStats = RTCPeerConnection.prototype.getStats
+    RTCPeerConnection.prototype.getStats = function (selector) {
+      peers.add(this)
+      return getStats.call(this, selector)
+    }
+  })
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  for (const codec of codecs) {
+    await presenter.getByRole('button', { name: 'Settings' }).click()
+    await presenter.getByLabel('Video codec').selectOption(codec)
+    await presenter.getByRole('button', { name: 'Done' }).click()
+    await expect.poll(() => presenter.evaluate(async () => {
+      const peers = (window as Window & { codecTestPeers?: Set<RTCPeerConnection> }).codecTestPeers
+      for (const peer of peers ?? []) {
+        if (peer.connectionState === 'closed') continue
+        const stats = await peer.getStats()
+        for (const stat of stats.values()) {
+          if (stat.type === 'outbound-rtp' && stat.kind === 'video' && stat.framesEncoded > 0) {
+            return stats.get(stat.codecId)?.mimeType?.toLowerCase()
+          }
+        }
+      }
+      return undefined
+    }), { timeout: 15_000 }).toBe(`video/${codec.toLowerCase()}`)
+  }
+})
+
 test('text sharing keeps its selected frame-rate target under sustained bandwidth pressure', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   await presenter.evaluate(() => {
