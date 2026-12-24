@@ -25,15 +25,16 @@ const fpsOptions: Option<FpsLimit>[] = [
 
 const screenFpsOptions: Option<FpsLimit>[] = [
   { value: 'auto', label: 'Auto (target 60 fps)' },
-  ...fpsOptions.filter(option => option.value !== 'auto'),
+  ...fpsOptions.filter(option => option.value !== 'auto')
+    .map(option => option.value === 30 ? { ...option, label: '30 fps (Default)' } : option),
 ]
 
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
   { value: 3_500_000, label: '3.5 Mbps' },
-  { value: 6_000_000, label: '6 Mbps' },
+  { value: 6_000_000, label: '6 Mbps (Default)' },
   { value: 10_000_000, label: '10 Mbps' },
   { value: 15_000_000, label: '15 Mbps' },
-  { value: 20_000_000, label: '20 Mbps (Default)' },
+  { value: 20_000_000, label: '20 Mbps' },
   { value: 30_000_000, label: '30 Mbps' },
 ]
 
@@ -45,9 +46,9 @@ const cameraResolutionOptions: Option<CameraResolution>[] = [
 
 const cameraBitrateOptions: Option<CallSettings['cameraBitrate']>[] = [
   { value: 1_000_000, label: '1 Mbps' },
-  { value: 2_500_000, label: '2.5 Mbps' },
+  { value: 2_500_000, label: '2.5 Mbps (Default)' },
   { value: 5_000_000, label: '5 Mbps' },
-  { value: 10_000_000, label: '10 Mbps (Default)' },
+  { value: 10_000_000, label: '10 Mbps' },
 ]
 
 const presentingCameraOptions: Option<PresentingCameraHeight>[] = [

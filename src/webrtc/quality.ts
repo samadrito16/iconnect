@@ -106,11 +106,18 @@ export const initialAdaptiveScreen = (): AdaptiveScreenState => ({
 })
 
 function tierForBudget(budgetBps: number, targetFps: number): { capHeight: AdaptiveScreenCap; maxFps: number } {
-  if (budgetBps < 280_000) return { capHeight: 360, maxFps: Math.min(targetFps, 12) }
+  if (budgetBps < 280_000) return { capHeight: 360, maxFps: Math.min(targetFps, 15) }
   if (budgetBps < 550_000) return { capHeight: 540, maxFps: Math.min(targetFps, 15) }
   if (budgetBps < 1_500_000) return { capHeight: 720, maxFps: Math.min(targetFps, 30) }
   if (budgetBps < 5_000_000) return { capHeight: 1080, maxFps: targetFps }
   return { capHeight: 1440, maxFps: targetFps }
+}
+
+// Compare encoded FPS with what the current cap can actually deliver. A flat
+// 15 fps threshold would mark a 12 fps cap as permanently unhealthy and keep
+// ratcheting bitrate/resolution down without ever recovering.
+function fpsBaseline(currentFps: number) {
+  return Math.min(15, currentFps * 0.75)
 }
 
 function stepDownCap(cap: AdaptiveScreenCap): AdaptiveScreenCap {
@@ -145,6 +152,7 @@ export function nextAdaptiveScreenCap(
   const { configuredBitrate, targetFps, availableMbps, route, rtt, packetLossPercent, fps, captureFps } = sample
   const currentMax = previous.maxBitrate ?? configuredBitrate
   const currentFps = previous.maxFps ?? targetFps
+  const fpsFloor = fpsBaseline(currentFps)
 
   let bweCeiling: number | undefined
   if (availableMbps !== undefined) {
@@ -158,7 +166,7 @@ export function nextAdaptiveScreenCap(
   }
 
   const highLoss = packetLossPercent !== undefined && packetLossPercent >= 5
-  const lowFps = captureFps !== undefined && captureFps >= 15 && fps !== undefined && fps < 15
+  const lowFps = captureFps !== undefined && captureFps >= 15 && fps !== undefined && fps < fpsFloor
   const severeBweDrop = bweCeiling !== undefined && bweCeiling < currentMax * 0.5
   const bweTight = bweCeiling !== undefined && bweCeiling < currentMax * 0.8
 
@@ -167,14 +175,18 @@ export function nextAdaptiveScreenCap(
     if (!severeBweDrop && badSamples < 2) {
       return { state: { ...previous, badSamples, goodSamples: 0 }, changed: false }
     }
-    let nextBitrate = bweCeiling ?? currentMax
-    if (highLoss || lowFps) {
+    // Never grow during a bad sample, and do not cut bitrate just because the
+    // encoder could not keep up: low FPS is addressed by lowering resolution.
+    let nextBitrate = bweCeiling !== undefined ? Math.min(currentMax, bweCeiling) : currentMax
+    if (highLoss) {
       nextBitrate = Math.min(nextBitrate, Math.max(90_000, Math.round(currentMax * 0.7)))
     }
     const bweTier = bweCeiling !== undefined ? tierForBudget(nextBitrate, targetFps) : undefined
     const lossCap = (highLoss || lowFps) ? stepDownCap(previous.capHeight) : previous.capHeight
     const nextCap: AdaptiveScreenCap = bweTier && bweTier.capHeight < lossCap ? bweTier.capHeight : lossCap
-    const nextFps = bweTier ? Math.min(currentFps, bweTier.maxFps) : (nextCap <= 540 ? Math.min(currentFps, 15) : currentFps)
+    const nextFps = bweTier
+      ? Math.min(currentFps, bweTier.maxFps)
+      : nextCap <= 360 ? Math.min(currentFps, 15) : nextCap <= 720 ? Math.min(currentFps, 30) : currentFps
     const bitrateDelta = Math.abs(nextBitrate - currentMax) / Math.max(1, currentMax)
     const changed = nextCap !== previous.capHeight || nextFps !== currentFps || bitrateDelta >= 0.2
     return {
@@ -190,19 +202,21 @@ export function nextAdaptiveScreenCap(
   }
 
   const cleanLoss = packetLossPercent === undefined || packetLossPercent < 2
-  const healthyFps = fps === undefined || fps >= Math.min(currentFps, 20) || (captureFps !== undefined && captureFps < 15)
+  const healthyFps = fps === undefined || fps >= fpsFloor || (captureFps !== undefined && captureFps < 15)
   const canGrowBitrate = currentMax < configuredBitrate && (bweCeiling === undefined || bweCeiling > currentMax * 1.3)
   const bweTarget = bweCeiling !== undefined ? tierForBudget(bweCeiling, targetFps) : { capHeight: 1440 as AdaptiveScreenCap, maxFps: targetFps }
   const canGrowTier = previous.capHeight < bweTarget.capHeight || currentFps < bweTarget.maxFps
 
   if (cleanLoss && healthyFps && (canGrowBitrate || canGrowTier)) {
     const goodSamples = previous.goodSamples + 1
-    if (goodSamples < 10) {
+    if (goodSamples < 4) {
       return { state: { ...previous, badSamples: 0, goodSamples }, changed: false }
     }
     const nextCap = previous.capHeight < bweTarget.capHeight ? stepUpCap(previous.capHeight) : previous.capHeight
     const nextFps = Math.min(bweTarget.maxFps, currentFps < 15 ? 15 : currentFps < 30 ? 30 : targetFps)
-    const grownBitrate = Math.min(configuredBitrate, bweCeiling ?? configuredBitrate, Math.round(currentMax * 1.35))
+    // maxBitrate is only a ceiling; WebRTC's congestion control still paces
+    // the actual send rate, so restore the ceiling once the path is healthy.
+    const grownBitrate = Math.min(configuredBitrate, bweCeiling ?? configuredBitrate)
     const changed = nextCap !== previous.capHeight || nextFps !== currentFps || grownBitrate > currentMax
     return {
       state: {
@@ -241,7 +255,6 @@ export function screenScale(
   const source = track?.getSettings?.()
   if (!source?.width || !source?.height) return 1
   const fixed = screenTargetSize(resolution)
-  if (!fixed && (!adaptiveCapHeight || adaptiveCapHeight >= 1440)) return 1
   const cap = adaptiveCapHeight ?? 1440
   const target = fixed ?? { width: Math.round(cap * 16 / 9), height: cap }
   const portrait = source.height > source.width
@@ -289,9 +302,9 @@ export async function tuneSender(
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1
     }
   }
-  parameters.degradationPreference = role === 'screen'
-    ? 'balanced'
-    : throttledCamera ? 'maintain-resolution' : 'balanced'
+  parameters.degradationPreference = role === 'screen' || throttledCamera
+    ? 'maintain-resolution'
+    : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {
     // Retry with the screen frame-rate target before dropping unsupported controls.

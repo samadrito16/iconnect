@@ -23,11 +23,11 @@ export type CallSettings = {
 
 export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
-  screenFps: 'auto',
-  screenBitrate: 20_000_000,
+  screenFps: 30,
+  screenBitrate: 6_000_000,
   cameraResolution: '1080p',
   cameraFps: 'auto',
-  cameraBitrate: 10_000_000,
+  cameraBitrate: 2_500_000,
   presentingCameraHeight: 480,
   videoCodec: 'auto',
   echoCancellation: true,
@@ -37,7 +37,9 @@ export const DEFAULT_SETTINGS: CallSettings = {
   showStats: false,
 }
 
-export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
+// Bumped so previously saved high-bitrate/frame-rate defaults do not keep
+// overdriving the connection after the new defaults ship.
+export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v2'
 
 const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '1080p', '1440p', 'macbook', '4k']
 const screenSizes = {

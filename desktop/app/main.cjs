@@ -7,6 +7,9 @@ const { roomFromLink } = require('./links.cjs')
 const origin = 'iconnect-app://local'
 const home = `${origin}/`
 const renderer = join(__dirname, 'renderer')
+// Keep WebRTC capture/encoding running while iConnect is behind the shared window.
+app.commandLine.appendSwitch('disable-background-timer-throttling')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
 let turnOrigin = ''
 try {
   const { turnEndpoint } = JSON.parse(readFileSync(join(renderer, 'turn-endpoint.json'), 'utf8'))
@@ -175,7 +178,7 @@ function createWindow() {
   const window = new BrowserWindow({
     title: 'iConnect', width: 1140, height: 810, minWidth: 360, minHeight: 550,
     backgroundColor: '#fff3e7', autoHideMenuBar: true,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
   mainWindow = window
   restrictNavigation(window)

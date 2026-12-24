@@ -142,7 +142,7 @@ export class Peer {
               } else if (role === 'mic') {
                 await tuneSender(existing.sender, 'mic', false, this.settings)
               } else if (role === 'screen') {
-                await tuneSender(existing.sender, 'screen', this.presenting, this.settings)
+                await tuneSender(existing.sender, 'screen', this.presenting, this.settings, this.adaptiveScreen)
               } else if (role === 'screenAudio') {
                 await configureScreenAudio(existing.sender)
               }
@@ -204,7 +204,8 @@ export class Peer {
       previous.screenBitrate !== settings.screenBitrate || rateChanged ||
       previous.presentingCameraHeight !== settings.presentingCameraHeight || previous.audioQuality !== settings.audioQuality
     this.settings = settings
-    if (previous.screenResolution !== settings.screenResolution || previous.screenBitrate !== settings.screenBitrate) {
+    if (previous.screenResolution !== settings.screenResolution || previous.screenBitrate !== settings.screenBitrate ||
+        previous.screenFps !== settings.screenFps || codecChanged) {
       this.adaptiveScreen = initialAdaptiveScreen()
     }
     if (!codecChanged && !senderChanged) return

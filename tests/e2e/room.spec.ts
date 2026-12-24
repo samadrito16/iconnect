@@ -313,7 +313,7 @@ test('changing the codec during screen sharing changes the negotiated video code
   }
 })
 
-test('text sharing keeps its selected frame-rate target under sustained bandwidth pressure', async ({ browser, baseURL }) => {
+test('text sharing adapts under bandwidth pressure and recovers when bandwidth returns', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   await presenter.evaluate(() => {
     const pressure = { bandwidth: 100_000, samples: 0, peers: new Set<RTCPeerConnection>() }
@@ -352,12 +352,12 @@ test('text sharing keeps its selected frame-rate target under sustained bandwidt
   await expect.poll(() => presenter.evaluate(() => (window as Window & {
     screenPressure?: { samples: number }
   }).screenPressure?.samples ?? 0), { timeout: 15_000 }).toBeGreaterThanOrEqual(4)
-  await expect.poll(screenParameters).toEqual({ fps: 60, preference: 'balanced' })
+  await expect.poll(screenParameters).toEqual({ fps: 15, preference: 'maintain-resolution' })
   await presenter.evaluate(() => {
     const { screenPressure } = window as Window & { screenPressure?: { bandwidth: number } }
     screenPressure!.bandwidth = 8_000_000
   })
-  await expect.poll(screenParameters).toEqual({ fps: 60, preference: 'balanced' })
+  await expect.poll(screenParameters, { timeout: 20_000 }).toEqual({ fps: 30, preference: 'maintain-resolution' })
 })
 
 test('in-call stats can be opened and copied during screen sharing', async ({ browser, baseURL }) => {
@@ -437,7 +437,7 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
   })
   expect(configurations).toMatchObject({
     camera: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
-    screen: { degradationPreference: 'balanced', scale: 1 },
+    screen: { degradationPreference: 'maintain-resolution', scale: 1 },
   })
   expect(configurations.camera.scale).toBeCloseTo(Math.max(1, (configurations.camera.shortSide ?? 0) / 480))
 })
