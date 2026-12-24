@@ -82,7 +82,8 @@ export default function App() {
         <SlidersHorizontal size={16} aria-hidden="true" /><span>Settings</span>
       </button>
     </header>
-    {call ? <CallRoom {...call} view={view} settings={settings} leave={leave} /> : <>
+    {call ? <CallRoom {...call} view={view} settings={settings} leave={leave}
+      setShowStats={showStats => updateSettings({ ...settings, showStats })} /> : <>
       {room && !validRoom(room) && <p className="invalid-room" role="alert">This invite link is invalid. Paste a valid link or create a room.</p>}
       <Lobby room={validRoom(room) ? room : undefined} error={setupError()} settings={settings} join={join} />
     </>}

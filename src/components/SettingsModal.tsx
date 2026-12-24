@@ -30,7 +30,7 @@ const screenFpsOptions: Option<FpsLimit>[] = [
 
 const screenPriorityOptions: Option<ScreenPriority>[] = [
   { value: 'text', label: 'Text clarity (Recommended)' },
-  { value: 'motion', label: 'Motion (Higher frame rate)' },
+  { value: 'motion', label: 'Motion (May reduce detail)' },
 ]
 
 const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
@@ -149,6 +149,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('screenFps', value)} />
           <SelectRow label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
             onChange={value => set('screenPriority', value)} />
+          <span className="setting-hint">Use Text clarity for readable documents. Motion can lower resolution.</span>
           <SelectRow label="Max bitrate" value={settings.screenBitrate} options={screenBitrateOptions} numeric
             onChange={value => set('screenBitrate', value)} />
         </fieldset>
@@ -181,7 +182,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
           <legend>Codec & diagnostics</legend>
           <SelectRow label="Video codec" value={settings.videoCodec} options={codecOptions}
             onChange={value => set('videoCodec', value)} />
-          <ToggleRow label="Show connection stats" hint="Display live resolution, FPS, bitrate, and codec in calls"
+          <ToggleRow label="Show connection stats" hint="Display live call metrics and copy a diagnostics report"
             checked={settings.showStats} onChange={checked => set('showStats', checked)} />
         </fieldset>
       </div>

@@ -1,8 +1,13 @@
 export type VideoStat = {
   id: string; mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
   fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
-  limitation?: 'cpu' | 'bandwidth'
+  limitation?: 'cpu' | 'bandwidth' | 'other'
   capture?: { width?: number; height?: number; fps?: number }
+  sendSettings?: {
+    width?: number; height?: number; fps?: number; maxFps?: number; maxMbps?: number; degradationPreference?: string
+  }
+  packetLossPercent?: number
+  framesDropped?: number
 }
 export type ConnectionStats = {
   rtt?: number; availableMbps?: number; route?: 'Direct' | 'Relay'; relayTransport?: string; video: VideoStat[]
@@ -48,12 +53,13 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
     current.set(stat.id, counter)
     const frameDelta = counter.frames !== undefined && prior?.frames !== undefined ? counter.frames - prior.frames : -1
     const elapsed = prior ? counter.time - prior.time : 0
-    const lost = (counter.lost ?? 0) - (prior?.lost ?? 0)
-    const packets = (counter.packets ?? 0) - (prior?.packets ?? 0)
     const reason = stat.qualityLimitationReason
-    const cpuLimited = reason === 'cpu'
-    const bandwidthLimited = reason === 'bandwidth' || Boolean(prior && packets > 10 && lost / packets > 0.07)
-    const limitation = cpuLimited ? 'cpu' : bandwidthLimited ? 'bandwidth' : undefined
+    // Loss alone cannot establish that bandwidth is the limiting factor.
+    const limitation = reason === 'cpu' || reason === 'bandwidth' || reason === 'other' ? reason : undefined
+    const lost = counter.lost !== undefined && prior?.lost !== undefined ? counter.lost - prior.lost : undefined
+    const packets = counter.packets !== undefined && prior?.packets !== undefined ? counter.packets - prior.packets : undefined
+    const receivedTotal = lost !== undefined && packets !== undefined ? lost + packets : 0
+    const fractionLost = outbound ? remote?.fractionLost : lost !== undefined && lost >= 0 && receivedTotal > 0 ? lost / receivedTotal : undefined
     result.video.push({
       id: stat.id,
       mid: stat.mid,
@@ -65,6 +71,8 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       codec,
       encoder: outbound ? stat.encoderImplementation : undefined,
       capture: source ? { width: source.width, height: source.height, fps: source.framesPerSecond } : undefined,
+      packetLossPercent: typeof fractionLost === 'number' && fractionLost >= 0 && fractionLost <= 1 ? fractionLost * 100 : undefined,
+      framesDropped: !outbound && typeof stat.framesDropped === 'number' ? stat.framesDropped : undefined,
       limited: Boolean(limitation),
       limitation,
     })

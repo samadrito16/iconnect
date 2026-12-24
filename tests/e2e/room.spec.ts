@@ -241,10 +241,10 @@ test('the opt-in overlay updates with live camera and screen stats', async ({ br
 
 type VideoPressure = { peers: Set<RTCPeerConnection>; samples: number }
 
-test('text sharing reduces its frame-rate target on a constrained path and recovers', async ({ browser, baseURL }) => {
+test('text sharing keeps its selected frame-rate target under sustained bandwidth pressure', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!)
   await presenter.evaluate(() => {
-    const pressure = { bandwidth: 100_000, peers: new Set<RTCPeerConnection>() }
+    const pressure = { bandwidth: 100_000, samples: 0, peers: new Set<RTCPeerConnection>() }
     Object.assign(window, { screenPressure: pressure })
     const getStats = RTCPeerConnection.prototype.getStats
     RTCPeerConnection.prototype.getStats = async function (selector) {
@@ -259,6 +259,7 @@ test('text sharing reduces its frame-rate target on a constrained path and recov
         }
       }
       pressure.peers.add(this)
+      pressure.samples += 1
       return constrained as RTCStatsReport
     }
   })
@@ -276,12 +277,41 @@ test('text sharing reduces its frame-rate target on a constrained path and recov
     const params = sender?.getParameters()
     return { fps: params?.encodings[0]?.maxFramerate, preference: params?.degradationPreference }
   })
-  await expect.poll(screenParameters, { timeout: 15_000 }).toEqual({ fps: 2, preference: 'maintain-resolution' })
+  await expect.poll(() => presenter.evaluate(() => (window as Window & {
+    screenPressure?: { samples: number }
+  }).screenPressure?.samples ?? 0), { timeout: 15_000 }).toBeGreaterThanOrEqual(4)
+  await expect.poll(screenParameters).toEqual({ fps: 60, preference: 'maintain-resolution' })
   await presenter.evaluate(() => {
     const { screenPressure } = window as Window & { screenPressure?: { bandwidth: number } }
     screenPressure!.bandwidth = 8_000_000
   })
-  await expect.poll(screenParameters, { timeout: 18_000 }).toEqual({ fps: 60, preference: 'maintain-resolution' })
+  await expect.poll(screenParameters).toEqual({ fps: 60, preference: 'maintain-resolution' })
+})
+
+test('in-call stats can be opened and copied during screen sharing', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!)
+  await presenter.context().grantPermissions(['camera', 'microphone', 'clipboard-read', 'clipboard-write'])
+  await connect(presenter, 'Create room')
+  const viewer = await guest(browser, 'Bryn', presenter.url())
+  await connect(viewer)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(viewer, 'Shared screen video')
+  await presenter.getByRole('button', { name: 'Show stats' }).click()
+  await expect(presenter.getByRole('heading', { name: 'Sent screen' })).toBeVisible()
+  await presenter.getByRole('button', { name: 'Copy diagnostics' }).click()
+  await expect(presenter.getByText('Copied. Paste it into chat.')).toBeVisible()
+  const report = await presenter.evaluate(() => navigator.clipboard.readText())
+  expect(report).toContain('WebRTC path estimate:')
+  expect(report).toContain('Sent screen')
+  expect(report).not.toContain('Bryn')
+  expect(report).not.toContain(new URL(presenter.url()).searchParams.get('room'))
+  await presenter.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied') }
+  })
+  await presenter.getByRole('button', { name: 'Copy diagnostics' }).click()
+  await expect(presenter.getByRole('textbox', { name: 'Diagnostics report' })).toHaveValue(/Sent screen/)
+  await presenter.getByRole('button', { name: 'Hide stats' }).click()
+  await expect(presenter.getByText('Connection stats', { exact: true })).toHaveCount(0)
 })
 
 test('sustained bandwidth pressure leaves the presenting camera and screen settings in place', async ({ browser, baseURL }) => {

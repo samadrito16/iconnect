@@ -23,30 +23,6 @@ export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecP
 }
 
 export const screenTargetFps = (settings: CallSettings) => settings.screenFps === 'auto' ? 60 : settings.screenFps
-export type ScreenRateState = { fps: number; candidate?: number; samples: number }
-export const initialScreenRate = (settings: CallSettings): ScreenRateState => ({ fps: screenTargetFps(settings), samples: 0 })
-
-// Give text a chance to remain sharp when the browser reports sustained congestion.
-// Recovery is slower than reduction to avoid oscillating as the bandwidth estimate changes.
-export function nextScreenRate(
-  previous: ScreenRateState, settings: CallSettings, availableMbps?: number, bandwidthLimited = false,
-): ScreenRateState {
-  const target = screenTargetFps(settings)
-  if (settings.screenPriority === 'motion') return initialScreenRate(settings)
-  const constrained = bandwidthLimited || previous.fps < target
-  let desired: number = target
-  if (constrained && availableMbps !== undefined) {
-    const ceiling = availableMbps < 0.35 ? 2 : availableMbps < 0.8 ? 5 :
-      availableMbps < 1.5 ? 10 : availableMbps < 3 ? 15 : availableMbps < 6 ? 30 : 60
-    desired = Math.min(target, ceiling)
-  } else if (bandwidthLimited && availableMbps === undefined) {
-    return previous
-  }
-  if (desired === previous.fps) return { fps: previous.fps, samples: 0 }
-  const samples = previous.candidate === desired ? previous.samples + 1 : 1
-  if (samples >= (desired < previous.fps ? 3 : 5)) return { fps: desired, samples: 0 }
-  return { fps: previous.fps, candidate: desired, samples }
-}
 
 export function orderVideoCodecs(codecs: ReadonlyArray<RTCRtpCodec>, preference: readonly string[]): RTCRtpCodec[] {
   const rank = new Map(preference.map((mime, index) => [mime.toLowerCase(), index]))
@@ -111,8 +87,8 @@ export async function tuneSender(
   role: 'camera' | 'screen' | 'mic',
   presenting = false,
   settings: CallSettings = DEFAULT_SETTINGS,
-  screenFps: number = screenTargetFps(settings),
 ) {
+  const screenFps = screenTargetFps(settings)
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
   if (role === 'mic') {

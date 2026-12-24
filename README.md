@@ -81,8 +81,17 @@ For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.var
 
 - Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
 - Select **Share screen** to pick a tab, window, or display. Enable the browser’s **Share audio** option when offered. Sharing a browser tab is usually the most reliable way to include its sound. System audio can include other call participants and notifications. Your camera and microphone stay separate. Phones can watch and may lack the capability to present.
-- Screen sharing defaults to **Text clarity** in **Settings → Screen sharing**. It asks the encoder to preserve resolution and can lower the frame-rate target during sustained congestion. Choose **Motion** for smoother video when the connection permits. The default frame-rate target is 60 FPS and the maximum bitrate is 20 Mbps per peer. Choose **Native (source size)** or a fixed resolution as needed. A four-person room can send the screen to three peers.
-- Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. A speed test measures a different path from the WebRTC connection. Open `?stats=1` to compare sent and received resolution, FPS, bitrate, codec, route and the browser’s upload estimate. A slow relay may need a different network or a connection retry. Use the zoom control on the shared screen to enlarge text and scroll to pan. Some browsers require stopping and restarting sharing to apply capture changes.
+- Screen sharing defaults to **Text clarity** in **Settings → Screen sharing**. It asks the encoder to preserve resolution and allows WebRTC to reduce frame rate under pressure. The app keeps the selected FPS ceiling without applying a second bandwidth-based cap. **Motion** prioritizes smoothness and may make text blurry. The default target is 60 FPS and the maximum bitrate is 20 Mbps per peer. Choose **Native (source size)** or a fixed resolution as needed. A four-person room can send the screen to three peers.
+- Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. A speed test measures a different path from the WebRTC connection. The **WebRTC path estimate** covers outgoing RTP on the selected peer connection and can differ from the speed test. A slow relay may need a different network or a connection retry. Use the zoom control on the shared screen to enlarge text and scroll to pan. Some browsers require stopping and restarting sharing to apply capture changes.
+
+### Share connection diagnostics
+
+1. Join a call and select **Share screen**. Keep the shared content moving or scroll a document for several seconds.
+2. Select **Show stats** at the top of the call. You can also enable **Settings → Codec & diagnostics → Show connection stats**.
+3. Select **Copy diagnostics** in the Connection stats panel and paste the report into chat. If clipboard access is unavailable, select and copy the displayed report manually.
+4. Ask the viewer to do the same if the received picture is blurry. Select **Hide stats** to close the panel.
+
+Reports omit room links, participant names and network addresses. They include the current screen settings, selected route, RTT, path estimate, stream dimensions, FPS, bitrate, codec and available encoder and limitation information. Browser support varies, so some fields may be unavailable. The `stats=1` URL parameter also opens the panel.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
 ## Troubleshooting

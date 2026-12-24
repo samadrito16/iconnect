@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, Copy, Users } from 'lucide-react'
+import { Activity, Check, Copy, Users } from 'lucide-react'
 import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
 import { SharedScreen } from '../components/SharedScreen'
@@ -9,8 +9,9 @@ import type { CallSettings } from '../settings'
 import { desktopInvite, seats, validRoom } from '../room'
 import { desktopApp, desktopWebInvite } from '../config'
 
-export function CallRoom({ view, session, local, name, settings, leave }: {
+export function CallRoom({ view, session, local, name, settings, leave, setShowStats }: {
   view: CallView; session: CallSession; local: MediaStream; name: string; settings: CallSettings; leave: () => void
+  setShowStats: (show: boolean) => void
 }) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
   const { roster, peers, uid, stage, notice } = view
@@ -38,6 +39,15 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
     ? webInvite?.href ?? desktopInvite(roomId)
     : inviteUrl.href
 
+  function toggleStats() {
+    if (inviteUrl.searchParams.has('stats')) {
+      const current = new URL(location.href)
+      current.searchParams.delete('stats')
+      history.replaceState(null, '', current)
+    }
+    setShowStats(!showStats)
+  }
+
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(invite)
@@ -56,9 +66,14 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
           <span className="room-count"><Users size={15} aria-hidden="true" /> {members.length} / 4 participants</span>
         </div>
       </div>
-      <button className="button secondary" onClick={() => void copyLink()}>
-        {copy === 'copied' ? <Check size={16} /> : <Copy size={16} />} <span>{copy === 'copied' ? 'Link copied' : 'Copy invite'}</span>
-      </button>
+      <div className="room-actions">
+        <button type="button" className="button secondary" aria-pressed={showStats} onClick={toggleStats}>
+          <Activity size={16} aria-hidden="true" /> <span>{showStats ? 'Hide stats' : 'Show stats'}</span>
+        </button>
+        <button className="button secondary" onClick={() => void copyLink()}>
+          {copy === 'copied' ? <Check size={16} /> : <Copy size={16} />} <span>{copy === 'copied' ? 'Link copied' : 'Copy invite'}</span>
+        </button>
+      </div>
     </header>
     {notice && <div className="call-notice" role="status">{notice}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
     {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
@@ -76,7 +91,7 @@ export function CallRoom({ view, session, local, name, settings, leave }: {
             retry={() => session.retryPeer(member.uid)} />
         })}
       </section>
-      {showStats && <StatsOverlay members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
+      {showStats && <StatsOverlay members={remoteMembers} peers={peers} settings={settings} retry={uid => session.retryPeer(uid)} />}
     </div>
     {ready && members.length === 1 && <p className="waiting" role="status">Waiting for others to join.</p>}
     {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}

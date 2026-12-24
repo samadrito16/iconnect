@@ -11,10 +11,10 @@ import {
   DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
 import {
-  CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate, MAX_VIDEO_BITRATE,
+  CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, MAX_VIDEO_BITRATE,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  nextScreenRate, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
+  screenTargetFps, SCREEN_CODECS, tuneSender, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -95,22 +95,22 @@ describe('screen capture constraints', () => {
 })
 
 describe('sender quality tuning', () => {
-  it('preserves text detail and lowers the FPS target only after sustained congestion', () => {
+  it('keeps the selected screen target for both content priorities', async () => {
     const settings = { ...DEFAULT_SETTINGS, screenFps: 60 as const }
     expect(screenContentHint(settings)).toBe('text')
     expect(screenContentHint({ ...settings, screenPriority: 'motion' })).toBe('motion')
-    let rate = initialScreenRate(settings)
-    rate = nextScreenRate(rate, settings, 0.1, true)
-    expect(rate.fps).toBe(60)
-    rate = nextScreenRate(rate, settings, 0.1, true)
-    rate = nextScreenRate(rate, settings, 0.1, true)
-    expect(rate.fps).toBe(2)
-    for (let i = 0; i < 4; i++) rate = nextScreenRate(rate, settings, 8, false)
-    expect(rate.fps).toBe(2)
-    rate = nextScreenRate(rate, settings, 8, false)
-    expect(rate.fps).toBe(60)
-    expect(nextScreenRate(initialScreenRate(settings), settings, undefined, true).fps).toBe(60)
-    expect(nextScreenRate(rate, { ...settings, screenPriority: 'motion' }, 0.1, true).fps).toBe(60)
+    expect(screenTargetFps(settings)).toBe(60)
+    expect(screenTargetFps({ ...settings, screenFps: 30 })).toBe(30)
+    for (const screenPriority of ['text', 'motion'] as const) {
+      const applied: RTCRtpSendParameters[] = []
+      const sender = {
+        getParameters: () => ({ encodings: [{}] }),
+        setParameters: async (params: RTCRtpSendParameters) => { applied.push(structuredClone(params)) },
+      } as unknown as RTCRtpSender
+      await tuneSender(sender, 'screen', false, { ...settings, screenPriority })
+      expect(applied[0].encodings[0].maxFramerate).toBe(60)
+      expect(applied[0].degradationPreference).toBe(screenPriority === 'text' ? 'maintain-resolution' : 'maintain-framerate')
+    }
   })
 
   it('targets 60 fps for screen sharing and leaves camera resolution adaptive', async () => {
