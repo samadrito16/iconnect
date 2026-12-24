@@ -51,10 +51,11 @@ button:disabled { cursor: default; opacity: .52; }
   justify-content: space-between;
   gap: 12px;
 }
-.brand { display: flex; align-items: center; gap: 11px; min-width: 0; font-size: 20px; font-weight: 700; letter-spacing: -.055em; }
-.brand-mark { flex: none; width: 37px; height: 37px; }
-.brand-divider { height: 22px; width: 1px; background: var(--line); margin-inline: 3px; }
-.brand-context { font-size: 13px; letter-spacing: 0; font-weight: 500; color: var(--muted); }
+.brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.brand-mark { display: block; flex: none; width: 48px; height: 48px; }
+.brand-text { display: grid; gap: 2px; line-height: 1.1; }
+.brand-name { font-size: 23px; font-weight: 700; letter-spacing: -.055em; }
+.brand-context { font-size: 12px; font-weight: 500; color: var(--muted); }
 .lobby { padding: clamp(18px, 3vw, 32px); }
 .lobby-grid { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(290px, .85fr); align-items: start; gap: clamp(24px, 3.4vw, 42px); }
 .preview-panel { min-width: 0; }
@@ -506,9 +507,9 @@ input::placeholder { color: #806658; opacity: 1; }
   .app-backdrop { padding: 10px; background-attachment: scroll; }
   .app-window { border-radius: 20px; margin: 0 auto; }
   .site-header { min-height: 60px; padding: 9px 14px; }
-  .brand { gap: 8px; font-size: 18px; }
-  .brand-mark { width: 33px; height: 33px; border-radius: 10px; }
-  .brand-context, .brand-divider { display: none; }
+  .brand { gap: 8px; }
+  .brand-mark { width: 40px; height: 40px; }
+  .brand-name { font-size: 20px; }
   .lobby { padding: 16px; }
   .lobby-grid { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .preview-frame { aspect-ratio: 16 / 9; border-radius: 15px; }

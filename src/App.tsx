@@ -70,9 +70,12 @@ export default function App() {
   return <div className="app-backdrop">
     <div className={`app-window${call ? ' in-call' : ''}`}>
     <header className="site-header">
-      <div className="brand" aria-label="iConnect video rooms">
-        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect-logo.svg`} alt="" width="37" height="37" />
-        <span>iConnect</span><span className="brand-divider" aria-hidden="true" /><span className="brand-context">Video rooms</span>
+      <div className="brand">
+        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect-logo.svg`} alt="" width="48" height="48" />
+        <div className="brand-text">
+          <span className="brand-name">iConnect</span>
+          <span className="brand-context">Video rooms</span>
+        </div>
       </div>
       <button ref={settingsTrigger} type="button" className="button secondary header-settings"
         aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>
