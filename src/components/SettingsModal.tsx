@@ -5,9 +5,9 @@ import {
   type FpsLimit, type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
-type Option<T extends string | number> = { value: T; label: string }
+import { ChoicePicker, type Choice } from './ChoicePicker'
 
-const screenResolutionOptions: Option<ScreenResolution>[] = [
+const screenResolutionOptions: Choice<ScreenResolution>[] = [
   { value: 'auto', label: 'Auto (1080p max)' },
   { value: 'native', label: 'Native (source size)' },
   { value: '720p', label: '720p (1280 × 720)' },
@@ -17,25 +17,25 @@ const screenResolutionOptions: Option<ScreenResolution>[] = [
   { value: '4k', label: '4K (3840 × 2160)' },
 ]
 
-const fpsOptions: Option<FpsLimit>[] = [
+const fpsOptions: Choice<FpsLimit>[] = [
   { value: 'auto', label: 'Auto (30–60 fps)' },
   { value: 15, label: '15 fps' },
   { value: 30, label: '30 fps' },
   { value: 60, label: '60 fps' },
 ]
 
-const screenFpsOptions: Option<FpsLimit>[] = [
+const screenFpsOptions: Choice<FpsLimit>[] = [
   { value: 'auto', label: 'Auto (target 60 fps)' },
   ...fpsOptions.filter(option => option.value !== 'auto'),
 ]
 
-const screenPriorityOptions: Option<ScreenPriority>[] = [
+const screenPriorityOptions: Choice<ScreenPriority>[] = [
   { value: 'balanced', label: 'Balanced (Recommended)' },
   { value: 'text', label: 'Text clarity (Prioritize sharpness)' },
   { value: 'motion', label: 'Motion (Higher frame rate)' },
 ]
 
-const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
+const screenBitrateOptions: Choice<CallSettings['screenBitrate']>[] = [
   { value: 3_500_000, label: '3.5 Mbps' },
   { value: 6_000_000, label: '6 Mbps' },
   { value: 10_000_000, label: '10 Mbps' },
@@ -44,54 +44,37 @@ const screenBitrateOptions: Option<CallSettings['screenBitrate']>[] = [
   { value: 30_000_000, label: '30 Mbps' },
 ]
 
-const cameraResolutionOptions: Option<CameraResolution>[] = [
+const cameraResolutionOptions: Choice<CameraResolution>[] = [
   { value: '1080p', label: '1080p (Full HD)' },
   { value: '720p', label: '720p (HD)' },
   { value: '480p', label: '480p (Low bandwidth)' },
 ]
 
-const cameraBitrateOptions: Option<CallSettings['cameraBitrate']>[] = [
+const cameraBitrateOptions: Choice<CallSettings['cameraBitrate']>[] = [
   { value: 1_000_000, label: '1 Mbps' },
   { value: 2_500_000, label: '2.5 Mbps' },
   { value: 5_000_000, label: '5 Mbps (Default)' },
   { value: 10_000_000, label: '10 Mbps' },
 ]
 
-const presentingCameraOptions: Option<PresentingCameraHeight>[] = [
+const presentingCameraOptions: Choice<PresentingCameraHeight>[] = [
   { value: 480, label: '480p (Default)' },
   { value: 360, label: '360p (Extra light)' },
   { value: 720, label: '720p' },
   { value: 'full', label: 'Full (No limit)' },
 ]
 
-const audioQualityOptions: Option<AudioQuality>[] = [
+const audioQualityOptions: Choice<AudioQuality>[] = [
   { value: 'voice', label: 'Voice (48 kbps)' },
   { value: 'music', label: 'High / Music (128 kbps)' },
 ]
 
-const codecOptions: Option<VideoCodecPreference>[] = [
+const codecOptions: Choice<VideoCodecPreference>[] = [
   { value: 'auto', label: 'Auto (H.264 hardware first)' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
 ]
-
-function SelectRow<T extends string | number>({
-  label, value, options, numeric = false, onChange,
-}: {
-  label: string; value: T; options: Option<T>[]; numeric?: boolean; onChange: (value: T) => void
-}) {
-  return <label className="setting-row">
-    <span className="setting-label">{label}</span>
-    <select className="setting-select" aria-label={label} value={String(value)} onChange={event => {
-      const raw = event.target.value
-      const parsed = numeric && raw !== 'auto' && raw !== 'full' ? Number(raw) : raw
-      onChange(parsed as T)
-    }}>
-      {options.map(option => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}
-    </select>
-  </label>
-}
 
 function ToggleRow({ label, hint, checked, onChange }: {
   label: string; hint?: string; checked: boolean; onChange: (checked: boolean) => void
@@ -142,34 +125,34 @@ export function SettingsModal({ settings, onChange, onClose }: {
           <X size={18} aria-hidden="true" />
         </button>
       </header>
-      <div className="settings-body">
+      <div className="settings-body" data-picker-boundary>
         <fieldset className="settings-group">
           <legend>Screen sharing</legend>
-          <SelectRow label="Resolution" value={settings.screenResolution} options={screenResolutionOptions}
+          <ChoicePicker className="setting-row" label="Resolution" value={settings.screenResolution} options={screenResolutionOptions}
             onChange={value => set('screenResolution', value)} />
-          <SelectRow label="Frame rate" value={settings.screenFps} options={screenFpsOptions} numeric
+          <ChoicePicker className="setting-row" label="Frame rate" value={settings.screenFps} options={screenFpsOptions}
             onChange={value => set('screenFps', value)} />
-          <SelectRow label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
+          <ChoicePicker className="setting-row" label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
             onChange={value => set('screenPriority', value)} />
-          <SelectRow label="Total video bitrate while sharing" value={settings.screenBitrate} options={screenBitrateOptions} numeric
+          <ChoicePicker className="setting-row" label="Total video bitrate while sharing" value={settings.screenBitrate} options={screenBitrateOptions}
             onChange={value => set('screenBitrate', value)} />
         </fieldset>
 
         <fieldset className="settings-group">
           <legend>Camera</legend>
-          <SelectRow label="Resolution" value={settings.cameraResolution} options={cameraResolutionOptions}
+          <ChoicePicker className="setting-row" label="Resolution" value={settings.cameraResolution} options={cameraResolutionOptions}
             onChange={value => set('cameraResolution', value)} />
-          <SelectRow label="Frame rate" value={settings.cameraFps} options={fpsOptions} numeric
+          <ChoicePicker className="setting-row" label="Frame rate" value={settings.cameraFps} options={fpsOptions}
             onChange={value => set('cameraFps', value)} />
-          <SelectRow label="Total camera bitrate" value={settings.cameraBitrate} options={cameraBitrateOptions} numeric
+          <ChoicePicker className="setting-row" label="Total camera bitrate" value={settings.cameraBitrate} options={cameraBitrateOptions}
             onChange={value => set('cameraBitrate', value)} />
-          <SelectRow label="During screen share" value={settings.presentingCameraHeight} options={presentingCameraOptions} numeric
+          <ChoicePicker className="setting-row" label="During screen share" value={settings.presentingCameraHeight} options={presentingCameraOptions}
             onChange={value => set('presentingCameraHeight', value)} />
         </fieldset>
 
         <fieldset className="settings-group">
           <legend>Audio</legend>
-          <SelectRow label="Audio quality" value={settings.audioQuality} options={audioQualityOptions}
+          <ChoicePicker className="setting-row" label="Audio quality" value={settings.audioQuality} options={audioQualityOptions}
             onChange={value => set('audioQuality', value)} />
           <ToggleRow label="Echo cancellation" checked={settings.echoCancellation}
             onChange={checked => set('echoCancellation', checked)} />
@@ -181,7 +164,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
 
         <fieldset className="settings-group">
           <legend>Codec & diagnostics</legend>
-          <SelectRow label="Video codec" value={settings.videoCodec} options={codecOptions}
+          <ChoicePicker className="setting-row" label="Video codec" value={settings.videoCodec} options={codecOptions}
             onChange={value => set('videoCodec', value)} />
           <ToggleRow label="Show connection stats" hint="Display live resolution, FPS, bitrate, and codec in calls"
             checked={settings.showStats} onChange={checked => set('showStats', checked)} />

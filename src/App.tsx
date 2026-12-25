@@ -3,15 +3,16 @@ import { SlidersHorizontal } from 'lucide-react'
 import { Lobby } from './screens/Lobby'
 import { CallRoom } from './screens/CallRoom'
 import { SettingsModal } from './components/SettingsModal'
-import { setupError } from './config'
-import { validRoom } from './room'
+import { desktopApp, desktopWebInvite, setupError } from './config'
+import { desktopInvite, validRoom } from './room'
 import { loadSettings, saveSettings, type CallSettings } from './settings'
 import { CallSession, initialView } from './call/session'
 
 export default function App() {
   const [room, setRoom] = useState(() => new URLSearchParams(location.search).get('room') ?? '')
+  const [inviteInput, setInviteInput] = useState('')
   const [view, setView] = useState(initialView)
-  const [call, setCall] = useState<{ session: CallSession; local: MediaStream; name: string }>()
+  const [call, setCall] = useState<{ session: CallSession; local: MediaStream; name: string; invite: string }>()
   const [settings, setSettings] = useState<CallSettings>(loadSettings)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const active = useRef<CallSession | undefined>(undefined)
@@ -23,6 +24,7 @@ export default function App() {
       if (event.persisted) {
         active.current = undefined
         setCall(undefined)
+        setInviteInput('')
       }
     }
     window.addEventListener('pagehide', pageHide)
@@ -53,39 +55,52 @@ export default function App() {
     url.searchParams.set('room', id)
     if (showStats) url.searchParams.set('stats', '1')
     history.replaceState(null, '', url)
+    const inviteUrl = new URL(desktopWebInvite || url)
+    inviteUrl.searchParams.set('room', id)
+    inviteUrl.searchParams.delete('stats')
+    const invite = desktopApp && !desktopWebInvite ? desktopInvite(id) : inviteUrl.href
     setRoom(id)
+    setInviteInput('')
     setView(initialView())
     const session = new CallSession(id, name, local, setView, settings)
     active.current = session
-    setCall({ session, local, name })
+    setCall({ session, local, name, invite })
     void session.connect()
   }
 
   function leave() {
     active.current?.close()
     active.current = undefined
+    const url = new URL(location.href)
+    url.searchParams.delete('room')
+    history.replaceState(null, '', url)
+    setRoom('')
+    setInviteInput(call?.invite ?? '')
     setCall(undefined)
   }
 
+  const settingsButton = <button ref={settingsTrigger} type="button" className="button secondary header-settings"
+    aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>
+    <SlidersHorizontal size={16} aria-hidden="true" /><span>Settings</span>
+  </button>
+
   return <div className="app-backdrop">
     <div className={`app-window${call ? ' in-call' : ''}`}>
-    <header className="site-header">
-      <div className="brand">
-        <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect-logo.svg`} alt="" width="48" height="48" />
-        <div className="brand-text">
-          <span className="brand-name">iConnect</span>
-          <span className="brand-context">Video rooms</span>
-        </div>
-      </div>
-      <button ref={settingsTrigger} type="button" className="button secondary header-settings"
-        aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>
-        <SlidersHorizontal size={16} aria-hidden="true" /><span>Settings</span>
-      </button>
-    </header>
-    {call ? <CallRoom {...call} view={view} settings={settings} leave={leave} /> : <>
-      {room && !validRoom(room) && <p className="invalid-room" role="alert">This invite link is invalid. Paste a valid link or create a room.</p>}
-      <Lobby room={validRoom(room) ? room : undefined} error={setupError()} settings={settings} join={join} />
-    </>}
+      {call ? <CallRoom {...call} view={view} settings={settings} settingsButton={settingsButton} leave={leave} /> : <>
+        <header className="site-header">
+          <div className="brand">
+            <img className="brand-mark" src={`${import.meta.env.BASE_URL}iconnect-logo.svg`} alt="" width="48" height="48" />
+            <div className="brand-text">
+              <span className="brand-name">iConnect</span>
+              <span className="brand-context">Video rooms</span>
+            </div>
+          </div>
+          {settingsButton}
+        </header>
+        {room && !validRoom(room) && <p className="invalid-room" role="alert">This invite link is invalid. Paste a valid link or create a room.</p>}
+        <Lobby room={validRoom(room) ? room : undefined} inviteInput={inviteInput} onInviteChange={setInviteInput}
+          error={setupError()} settings={settings} join={join} />
+      </>}
     </div>
     {settingsOpen && <SettingsModal settings={settings} onChange={updateSettings} onClose={closeSettings} />}
   </div>

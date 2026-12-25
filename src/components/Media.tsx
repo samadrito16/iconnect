@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { MicOff, VideoOff } from 'lucide-react'
 
-export function VideoFeed({ track, label, mirror = false, ref }: {
-  track: MediaStreamTrack; label: string; mirror?: boolean; ref?: RefObject<HTMLVideoElement | null>
+export function VideoFeed({ track, label, mirror = false, ref, onPlaying }: {
+  track: MediaStreamTrack; label: string; mirror?: boolean; ref?: RefObject<HTMLVideoElement | null>; onPlaying?: () => void
 }) {
   const localRef = useRef<HTMLVideoElement>(null)
   const videoRef = ref ?? localRef
@@ -19,7 +19,7 @@ export function VideoFeed({ track, label, mirror = false, ref }: {
     }
   }, [track, videoRef])
   return <>
-    <video ref={videoRef} aria-label={label} className={mirror ? 'mirror' : undefined} autoPlay muted playsInline />
+    <video ref={videoRef} aria-label={label} className={mirror ? 'mirror' : undefined} autoPlay muted playsInline onPlaying={onPlaying} />
     {blocked && <button className="play-media" onClick={() => void videoRef.current?.play().then(() => setBlocked(false)).catch(() => {})}>Play video</button>}
   </>
 }

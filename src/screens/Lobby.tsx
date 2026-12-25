@@ -1,25 +1,28 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, Link2, Mic, MicOff, VideoOff } from 'lucide-react'
-import {
-  applyTrackConstraints, cameraConstraintsFor, captureInput, deviceError, micConstraintsFor, stopTracks,
-} from '../media/devices'
+import { ArrowRight, Mic, MicOff, Video, VideoOff } from 'lucide-react'
+import { applyTrackConstraints, captureInput, deviceError, stopTracks } from '../media/devices'
 import type { CallSettings } from '../settings'
-import { desktopInvite, newRoom, roomFromInvite } from '../room'
-import { desktopApp } from '../config'
+import { newRoom, roomFromInvite } from '../room'
 import { VideoFeed } from '../components/Media'
 import { DevicePicker } from '../components/DevicePicker'
 
-export function Lobby({ room, error, settings, join }: {
-  room?: string; error?: string; settings: CallSettings; join: (id: string, name: string, stream: MediaStream) => void
+type InputKind = 'video' | 'audio'
+
+export function Lobby({ room, error, inviteInput, onInviteChange, settings, join }: {
+  room?: string; error?: string; inviteInput: string; onInviteChange: (value: string) => void
+  settings: CallSettings; join: (id: string, name: string, stream: MediaStream) => void
 }) {
   const [name, setName] = useState('')
-  const [url, setUrl] = useState('')
   const [stream, setStream] = useState<MediaStream>()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [selectedVideo, setSelectedVideo] = useState<string>()
   const [selectedAudio, setSelectedAudio] = useState<string>()
   const [inputError, setInputError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [playingVideo, setPlayingVideo] = useState<MediaStreamTrack>()
+  const [fadingPreview, setFadingPreview] = useState(false)
+  const previewVideo = useRef<HTMLVideoElement>(null)
+  const previewStill = useRef<HTMLCanvasElement>(null)
   const capture = useRef<MediaStream | undefined>(undefined)
   const handedOff = useRef(false)
   const closed = useRef(false)
@@ -42,53 +45,68 @@ export function Lobby({ room, error, settings, join }: {
     applyTrackConstraints(capture.current, settings, 'mic')
   }, [settings])
 
-  async function preview(kind?: 'video' | 'audio', deviceId?: string) {
+  function replaceInput(kind: InputKind, tracks: MediaStreamTrack[] = []) {
+    const previous = capture.current?.getTracks() ?? []
+    const keep = previous.filter(track => track.kind !== kind && track.readyState === 'live')
+    previous.filter(track => !keep.includes(track)).forEach(track => track.stop())
+    capture.current = new MediaStream([...keep, ...tracks])
+    setStream(capture.current)
+  }
+
+  async function preview(kind: InputKind, deviceId?: string) {
     if (busy || !supported) return
     setBusy(true)
     setInputError('')
-    // Request both permissions together. Retry separately if one input is absent.
-    const kinds: ('video' | 'audio')[] = kind ? [kind] : ['video', 'audio']
-    const results = await (async () => {
-      if (kind) return Promise.allSettled([captureInput(kind, deviceId, settings)])
-      try {
-        const both = await navigator.mediaDevices.getUserMedia({
-          video: { ...cameraConstraintsFor(settings), ...(selectedVideo ? { deviceId: { exact: selectedVideo } } : {}) },
-          audio: { ...micConstraintsFor(settings), ...(selectedAudio ? { deviceId: { exact: selectedAudio } } : {}) },
-        })
-        return [{ status: 'fulfilled' as const, value: both }]
-      } catch {
-        const separate: PromiseSettledResult<MediaStream>[] = []
-        for (const input of kinds) {
-          if (closed.current) break
-          separate.push(...await Promise.allSettled([
-            captureInput(input, input === 'video' ? selectedVideo : selectedAudio, settings),
-          ]))
-        }
-        return separate
+    try {
+      const input = await captureInput(kind, deviceId, settings)
+      if (closed.current || handedOff.current) {
+        stopTracks(input)
+        return
       }
-    })()
-    const acquired = results.flatMap(result => result.status === 'fulfilled' ? result.value.getTracks() : [])
-    if (closed.current || handedOff.current) {
-      acquired.forEach(track => track.stop())
-      return
+      for (const track of input.getTracks()) {
+        track.addEventListener('ended', () => {
+          if (!closed.current && !handedOff.current && capture.current?.getTracks().includes(track)) replaceInput(kind)
+        }, { once: true })
+      }
+      replaceInput(kind, input.getTracks())
+      if (kind === 'video') setSelectedVideo(deviceId)
+      else setSelectedAudio(deviceId)
+      const available = await navigator.mediaDevices.enumerateDevices().catch(() => undefined)
+      if (available && !closed.current) setDevices(available)
+    } catch (error) {
+      if (!closed.current) setInputError(deviceError(error))
+    } finally {
+      if (!closed.current) setBusy(false)
     }
-    const previous = capture.current?.getTracks() ?? []
-    const keep = previous.filter(track => !acquired.some(newTrack => newTrack.kind === track.kind))
-    previous.filter(track => !keep.includes(track)).forEach(track => track.stop())
-    capture.current = new MediaStream([...keep, ...acquired])
-    setStream(capture.current)
-    if (kind === 'video' && acquired.some(track => track.kind === 'video')) setSelectedVideo(deviceId)
-    if (kind === 'audio' && acquired.some(track => track.kind === 'audio')) setSelectedAudio(deviceId)
-    const failed = results.find(result => result.status === 'rejected')
-    if (failed?.status === 'rejected') setInputError(deviceError(failed.reason))
-    setDevices(await navigator.mediaDevices.enumerateDevices().catch(() => []))
-    setBusy(false)
+  }
+
+  function toggleInput(kind: InputKind, track: MediaStreamTrack | undefined, deviceId?: string) {
+    if (busy) return
+    if (track) {
+      const video = previewVideo.current
+      const canvas = previewStill.current
+      if (kind === 'video' && canvas && video?.videoWidth && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const context = canvas.getContext('2d')
+        if (context) {
+          canvas.width = video.videoWidth
+          canvas.height = video.videoHeight
+          context.drawImage(video, 0, 0)
+          setFadingPreview(true)
+        }
+      }
+      setInputError('')
+      replaceInput(kind)
+    } else {
+      void preview(kind, deviceId)
+    }
   }
 
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (busy) return
     let id = room
-    const entered = url.trim()
+    const entered = inviteInput.trim()
     if (entered) {
       id = roomFromInvite(entered)
       if (!id) {
@@ -105,44 +123,52 @@ export function Lobby({ room, error, settings, join }: {
   return <main className="lobby">
     <div className="lobby-grid">
       <section className="preview-panel" aria-labelledby="preview-title">
-        <div className="preview-head"><h2 id="preview-title">Camera preview</h2>
-          <span className={video ? 'preview-status active' : 'preview-status'}>{video ? 'Camera on' : 'Camera off'}</span>
-        </div>
-        <div className="preview-frame">
-          {video ? <VideoFeed track={video} label="Your camera preview" mirror /> :
-            <div className="preview-empty">
-              <span className="preview-glyph"><VideoOff size={25} strokeWidth={1.7} aria-hidden="true" /></span>
-              <span>Camera is off</span>
-            </div>}
-        </div>
-        <div className="preview-foot">
-          <div className="device-state" aria-live="polite">
-            <span>{audio ? <Mic size={15} aria-hidden="true" /> : <MicOff size={15} aria-hidden="true" />}
-              {audio ? 'Mic on' : 'Mic off'}
-            </span>
+        <div className="preview-media">
+          <h2 className="preview-title" id="preview-title">Preview</h2>
+          <div className={`preview-frame${video && playingVideo === video ? ' camera-ready' : ''}`}>
+            {video && <VideoFeed key={video.id} ref={previewVideo} track={video} label="Your camera preview"
+              mirror onPlaying={() => setPlayingVideo(video)} />}
+            <div className="preview-idle" aria-hidden="true" />
+            <canvas className="preview-still mirror" ref={previewStill} aria-hidden="true" hidden={!fadingPreview}
+              onAnimationEnd={event => {
+                event.currentTarget.width = 0
+                setFadingPreview(false)
+              }} />
           </div>
-          <button type="button" className="button secondary" disabled={!supported || busy} onClick={() => void preview()}>
-            {busy ? 'Checking devices…' : stream ? 'Refresh preview' : 'Enable camera and mic'}
+        </div>
+        <div className="preview-foot" aria-busy={busy}>
+          <button type="button" className="button secondary preview-switch" role="switch" aria-label="Mic"
+            aria-checked={Boolean(audio)} aria-disabled={busy} disabled={!supported} onClick={() => toggleInput('audio', audio, selectedAudio)}>
+            {audio ? <Mic size={16} aria-hidden="true" /> : <MicOff size={16} aria-hidden="true" />}
+            <span>{audio ? 'Mic on' : 'Mic off'}</span><span className="switch-track" aria-hidden="true" />
+          </button>
+          <button type="button" className="button secondary preview-switch" role="switch" aria-label="Camera"
+            aria-checked={Boolean(video)} aria-disabled={busy} disabled={!supported} onClick={() => toggleInput('video', video, selectedVideo)}>
+            {video ? <Video size={16} aria-hidden="true" /> : <VideoOff size={16} aria-hidden="true" />}
+            <span>{video ? 'Camera on' : 'Camera off'}</span><span className="switch-track" aria-hidden="true" />
           </button>
         </div>
       </section>
       <form className="join-panel" onSubmit={submit}>
         <header className="intro">
           <h1>{room ? 'Join room' : 'Set up your call'}</h1>
-          <p>{room ? 'Check your devices before joining.' : 'Create a room or join with an invite.'}</p>
+          {room && <p>Check your devices before joining.</p>}
         </header>
         <label>Display name<input value={name} onChange={event => setName(event.target.value)} placeholder="Guest" maxLength={40} autoComplete="off" /></label>
-        <DevicePicker label="Camera" kind="videoinput" devices={devices} selected={selectedVideo} hasAccess={Boolean(video)} disabled={!supported || busy} pick={id => void preview('video', id)} />
-        <DevicePicker label="Microphone" kind="audioinput" devices={devices} selected={selectedAudio} hasAccess={Boolean(audio)} disabled={!supported || busy} pick={id => void preview('audio', id)} />
+        <DevicePicker label="Camera" kind="videoinput" devices={devices} selected={selectedVideo} track={video}
+          disabled={!supported || busy} pick={id => video ? void preview('video', id) : setSelectedVideo(id)} />
+        <DevicePicker label="Microphone" kind="audioinput" devices={devices} selected={selectedAudio} track={audio}
+          disabled={!supported || busy} pick={id => audio ? void preview('audio', id) : setSelectedAudio(id)} />
         {!room && <label className="invite-field">
-          <span className="field-title">Invite link <span className="optional">Optional</span></span>
-          <span className="input-icon"><Link2 size={16} aria-hidden="true" /><input value={url} onChange={event => { setUrl(event.target.value); setInputError('') }} placeholder="Paste a link to join" autoComplete="off" /></span>
+          <span>Direct link</span>
+          <input value={inviteInput}
+            onChange={event => { onInviteChange(event.target.value); setInputError('') }}
+            placeholder="Paste a link to join" autoComplete="off" />
         </label>}
         {(error || inputError || !supported) && <p className="notice" role="alert">{inputError || error || 'Open the app over HTTPS or localhost to use your devices.'}</p>}
         <button className="button primary join-button" disabled={Boolean(error) || busy || !supported}>
-          {room || url.trim() ? 'Join room' : 'Create room'} <ArrowRight size={17} aria-hidden="true" />
+          {room || inviteInput.trim() ? 'Join room' : 'Create room'} <ArrowRight size={17} aria-hidden="true" />
         </button>
-        {room && !desktopApp && <a className="button secondary" href={desktopInvite(room)}>Open in desktop app</a>}
       </form>
     </div>
   </main>

@@ -3,11 +3,10 @@ import type { PeerView } from '../webrtc/peer'
 const roleLabels: Record<string, string> = { camera: 'camera', screen: 'screen' }
 const unavailable = '—'
 
-export function StatsOverlay({ members, peers, retry }: {
+export function ConnectionStats({ members, peers, retry }: {
   members: { uid: string; name: string }[]; peers: Record<string, PeerView>; retry: (uid: string) => void
 }) {
-  return <details className="stats-overlay" open>
-    <summary>Connection stats</summary>
+  return <section className="connection-stats" aria-label="Connection stats" tabIndex={0}>
     {members.length === 0 && <p>Waiting for a peer.</p>}
     {members.map(({ uid, name }) => {
       const peer = peers[uid]
@@ -46,5 +45,5 @@ export function StatsOverlay({ members, peers, retry }: {
         </div>)}
       </section>
     })}
-  </details>
+  </section>
 }
