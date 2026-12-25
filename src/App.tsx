@@ -5,7 +5,7 @@ import { CallRoom } from './screens/CallRoom'
 import { SettingsModal } from './components/SettingsModal'
 import { desktopApp, desktopWebInvite, setupError } from './config'
 import { desktopInvite, validRoom } from './room'
-import { loadSettings, saveSettings, type CallSettings } from './settings'
+import { applyTheme, loadSettings, saveSettings, type CallSettings } from './settings'
 import { CallSession, initialView } from './call/session'
 
 export default function App() {
@@ -17,6 +17,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const active = useRef<CallSession | undefined>(undefined)
   const settingsTrigger = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    applyTheme(settings.theme)
+  }, [settings.theme])
 
   useEffect(() => {
     const pageHide = () => active.current?.close()

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { MicOff, Pin, PinOff, VideoOff } from 'lucide-react'
 import { useSpeaking } from '../media/speaking'
+import type { TileColor } from '../media/tileColors'
 
 export function VideoFeed({ track, label, mirror = false, ref, onPlaying }: {
   track: MediaStreamTrack; label: string; mirror?: boolean; ref?: RefObject<HTMLVideoElement | null>; onPlaying?: () => void
@@ -74,18 +75,20 @@ export function Avatar({ name, speaking = false }: { name: string; speaking?: bo
 }
 
 export function CameraTile({
-  name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext,
+  name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext, tileColor = 'sky',
 }: {
   name: string; track?: MediaStreamTrack; audio?: MediaStreamTrack; camera: boolean; mic: boolean
   local?: boolean; status?: string; retry?: () => void
   pinned?: boolean; onPin?: () => void
   getAudioContext: () => AudioContext
+  tileColor?: TileColor
 }) {
   const speaking = useSpeaking(mic ? audio : undefined, getAudioContext)
   const PinIcon = pinned ? PinOff : Pin
   const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${name}`
-  return <article className={`camera-tile${pinned ? ' pinned' : ''}`} aria-label={name}>
-    <div className="tile-frame">
+  return <article className={`camera-tile${pinned ? ' pinned' : ''}${track ? '' : ' tile-card-off'}`}
+    data-tile-color={track ? undefined : tileColor} aria-label={name}>
+    <div className={`tile-frame${track ? '' : ' tile-off'}`}>
       {track ? <VideoFeed track={track} label={`${name} camera`} mirror={local} /> : <Avatar name={name} speaking={speaking} />}
       {audio && !local && <RemoteAudio track={audio} label={`${name} audio`} />}
       {status && status !== 'Connected' && <div className="tile-status">

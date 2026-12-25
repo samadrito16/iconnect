@@ -287,6 +287,7 @@ describe('call settings and live constraints', () => {
   it('sanitizes, loads, and saves settings safely', () => {
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS)
     expect(sanitizeSettings({
+      theme: 'warm',
       screenResolution: '4k',
       screenFps: 60,
       screenBitrate: 15_000_000,
@@ -297,6 +298,7 @@ describe('call settings and live constraints', () => {
       showStats: true,
     })).toEqual({
       ...DEFAULT_SETTINGS,
+      theme: 'warm',
       screenResolution: '4k',
       screenFps: 60,
       screenBitrate: 15_000_000,
@@ -305,6 +307,8 @@ describe('call settings and live constraints', () => {
       echoCancellation: false,
       showStats: true,
     })
+    expect(DEFAULT_SETTINGS.theme).toBe('ice-blue')
+    expect(sanitizeSettings({ theme: 'invalid' }).theme).toBe('ice-blue')
 
     const store = new Map<string, string>()
     const storage = {

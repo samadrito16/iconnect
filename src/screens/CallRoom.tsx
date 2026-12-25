@@ -1,11 +1,13 @@
-import { useId, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Copy, Users } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronDown, Clock, Copy, Users } from 'lucide-react'
 import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
 import { SharedScreen } from '../components/SharedScreen'
 import { ConnectionStats } from '../components/ConnectionStats'
+import { formatMeetingDuration } from '../call/duration'
 import type { CallSession, CallView } from '../call/session'
 import { useCallAudioContext } from '../media/speaking'
+import { assignTileColors } from '../media/tileColors'
 import type { CallSettings } from '../settings'
 import { seats } from '../room'
 
@@ -16,11 +18,17 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
   const [statsOpen, setStatsOpen] = useState(false)
   const [pinnedUid, setPinnedUid] = useState<string | null>(null)
+  const startedAt = useRef<number | null>(null)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const getAudioContext = useCallAudioContext()
   const statsId = useId()
   const { roster, peers, uid, stage, notice } = view
   const members = seats.flatMap(seat => roster[seat] ? [roster[seat]!] : [])
   const remoteMembers = members.filter(member => member.uid !== uid)
+  const participantIds = uid && !members.some(member => member.uid === uid)
+    ? [uid, ...members.map(member => member.uid)]
+    : members.map(member => member.uid)
+  const tileColors = assignTileColors(participantIds)
   const pinnedMember = remoteMembers.find(member => member.uid === pinnedUid)
   if (pinnedUid && !pinnedMember) setPinnedUid(null)
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
@@ -34,6 +42,18 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const audio = local.getAudioTracks().find(track => track.enabled && track.readyState === 'live')
   const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia)
   const ready = stage === 'In call'
+
+  useEffect(() => {
+    if (ready && startedAt.current === null) startedAt.current = Date.now()
+    if (startedAt.current === null) return
+    const anchor = startedAt.current
+    const timer = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - anchor) / 1000))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [ready])
+
+  const elapsed = formatMeetingDuration(elapsedSeconds)
   const statusMessage = notice ?? (ready ? undefined : stage)
   const hasScreen = Boolean(presenter || view.screen)
   const pinLayout = Boolean(pinnedMember && !hasScreen)
@@ -52,7 +72,13 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
 
   return <>
     <header className="site-header call-header">
-      <h1 className="room-count"><Users size={16} aria-hidden="true" /> {members.length} / {seats.length} participants</h1>
+      <div className="call-heading">
+        <h1 className="room-count"><Users size={16} aria-hidden="true" /> {members.length} / {seats.length} participants</h1>
+        <span className="meeting-timer" aria-label={`Meeting time ${elapsed}`}>
+          <Clock size={14} aria-hidden="true" />
+          <span>{elapsed}</span>
+        </span>
+      </div>
       <div className="call-header-actions">
         {showStats && <button type="button" className="button secondary" aria-expanded={statsOpen}
           aria-controls={statsId} onClick={() => setStatsOpen(open => !open)}>
@@ -75,20 +101,20 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
           reconnecting={screenReconnecting} />}
         <section className="call-grid" aria-label="Participants" tabIndex={hasScreen ? 0 : undefined}>
           <CameraTile name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
-            getAudioContext={getAudioContext} local />
+            getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />
           {remoteMembers.map(member => {
             const peer = peers[member.uid]
             return <CameraTile key={member.uid} name={member.name}
               track={member.camera ? peer?.tracks.camera : undefined}
               camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
               getAudioContext={getAudioContext}
+              tileColor={tileColors[member.uid]}
               pinned={pinnedMember?.uid === member.uid}
               onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
               retry={() => session.retryPeer(member.uid)} />
           })}
         </section>
       </div>
-      {ready && members.length === 1 && <p className="waiting" role="status">Waiting for others to join.</p>}
       {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}
       <nav className="call-controls" aria-label="Call controls">
         <CallControl icon={audio ? 'mic' : 'mic-off'} label={audio ? 'Mute' : 'Unmute'}

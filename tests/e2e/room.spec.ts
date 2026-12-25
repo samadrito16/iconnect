@@ -92,11 +92,11 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
   const dialog = page.getByRole('dialog', { name: 'Call & media settings' })
   const menu = dialog.getByRole('listbox')
   const controls = await dialog.getByRole('combobox').all()
-  expect(controls).toHaveLength(10)
+  expect(controls).toHaveLength(11)
   for (const control of controls) {
     await control.click()
     await expect(menu).toBeVisible()
-    await expect(menu).toHaveCSS('background-color', 'rgba(255, 244, 229, 0.96)')
+    await expect(menu).toHaveCSS('background-color', 'rgba(240, 248, 255, 0.96)')
     const bounds = (await menu.boundingBox())!
     const body = (await dialog.locator('.settings-body').boundingBox())!
     expect(bounds.y).toBeGreaterThanOrEqual(body.y)
@@ -106,6 +106,15 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
     await expect(menu).toHaveCount(0)
     await expect(dialog).toBeVisible()
   }
+  const groups = dialog.locator('.settings-group legend')
+  await expect(groups.last()).toHaveText('Appearance')
+  const theme = dialog.getByRole('combobox', { name: 'Theme' })
+  await theme.click()
+  await menu.getByRole('option', { name: 'Warm peach (Classic)' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'warm')
+  await theme.click()
+  await expect(menu).toHaveCSS('background-color', 'rgba(255, 244, 229, 0.96)')
+  await theme.press('Escape')
   const codec = dialog.getByRole('combobox', { name: 'Video codec' })
   await codec.press('ArrowDown')
   await codec.press('End')
@@ -113,6 +122,7 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
   await expect(codec).toHaveText('AV1 (Max efficiency)')
   await dialog.getByRole('button', { name: 'Reset to defaults' }).click()
   await expect(codec).toHaveText('Auto (H.264 hardware first)')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'ice-blue')
 })
 
 test('the lobby has matched headings and respects reduced motion', async ({ browser, baseURL }) => {
@@ -128,13 +138,13 @@ test('the lobby has matched headings and respects reduced motion', async ({ brow
     const field = page.getByRole('textbox', { name })
     await field.click()
     await expect(field).toHaveCSS('outline-style', 'none')
-    await expect(field).toHaveCSS('border-top-color', 'rgba(174, 91, 47, 0.4)')
+    await expect(field).toHaveCSS('border-top-color', 'rgba(20, 108, 194, 0.45)')
   }
   const camera = page.getByRole('combobox', { name: 'Camera' })
   await page.getByRole('textbox', { name: 'Display name' }).press('Tab')
   await expect(camera).toBeFocused()
   await expect(camera).toHaveCSS('outline-style', 'none')
-  await expect(camera).toHaveCSS('border-top-color', 'rgba(174, 91, 47, 0.4)')
+  await expect(camera).toHaveCSS('border-top-color', 'rgba(20, 108, 194, 0.45)')
   for (const width of [1210, 700]) {
     await page.setViewportSize({ width, height: 828 })
     expect((await setup.boundingBox())!.y).toBeCloseTo((await heading.boundingBox())!.y, 0)
@@ -1052,6 +1062,10 @@ test('a presenter rejoins on browser online and resumes the original screen capt
 test('four seats survive concurrent joins and a tab closure opens a seat', async ({ browser, baseURL }) => {
   const alex = await guest(browser, 'Alex', baseURL!)
   await connect(alex, 'Create room')
+  const timer = alex.locator('.meeting-timer')
+  await expect(timer).toHaveText(/^\d{2}:\d{2}$/)
+  await expect.poll(() => timer.textContent()).not.toBe('00:00')
+  await expect(alex.getByRole('navigation', { name: 'Call controls' })).toHaveCSS('backdrop-filter', /blur\(/)
   const ownTile = alex.getByRole('article', { name: 'Alex' })
   const frame = await ownTile.locator('.tile-frame').boundingBox()
   const tile = await ownTile.boundingBox()
@@ -1086,6 +1100,17 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   const em = await guest(browser, 'Em', alex.url())
   await Promise.all([dev, em].map(page => page.getByRole('button', { name: 'Join room' }).click()))
   await expect(alex.getByText('4 / 4 participants')).toBeVisible()
+  const tileVisuals = await cameras.evaluateAll(articles => articles.map(article => {
+    const frame = article.querySelector('.tile-frame')!
+    const avatar = article.querySelector('.avatar')!
+    return {
+      isOff: article.classList.contains('tile-card-off') && frame.classList.contains('tile-off'),
+      color: article.getAttribute('data-tile-color'),
+      backdrop: getComputedStyle(avatar).backdropFilter,
+    }
+  }))
+  expect(tileVisuals.every(tile => tile.isOff && tile.backdrop.includes('blur('))).toBe(true)
+  expect(new Set(tileVisuals.map(tile => tile.color)).size).toBe(4)
   await expectRoomFits(4)
   const pinned = cameras.filter({ has: alex.getByRole('button', { name: 'Pin Bryn' }) })
   await pinned.getByRole('button', { name: 'Pin Bryn' }).click()

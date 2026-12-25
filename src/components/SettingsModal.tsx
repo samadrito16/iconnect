@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import {
-  DEFAULT_SETTINGS, type AudioQuality, type CallSettings, type CameraResolution,
+  DEFAULT_SETTINGS, type AppTheme, type AudioQuality, type CallSettings, type CameraResolution,
   type FpsLimit, type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
@@ -74,6 +74,11 @@ const codecOptions: Choice<VideoCodecPreference>[] = [
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
+]
+
+const themeOptions: Choice<AppTheme>[] = [
+  { value: 'ice-blue', label: 'Ice blue (Default)' },
+  { value: 'warm', label: 'Warm peach (Classic)' },
 ]
 
 function ToggleRow({ label, hint, checked, onChange }: {
@@ -168,6 +173,12 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('videoCodec', value)} />
           <ToggleRow label="Show connection stats" hint="Display live resolution, FPS, bitrate, and codec in calls"
             checked={settings.showStats} onChange={checked => set('showStats', checked)} />
+        </fieldset>
+
+        <fieldset className="settings-group">
+          <legend>Appearance</legend>
+          <ChoicePicker className="setting-row" label="Theme" value={settings.theme} options={themeOptions}
+            onChange={value => set('theme', value)} />
         </fieldset>
       </div>
       <footer className="settings-foot">

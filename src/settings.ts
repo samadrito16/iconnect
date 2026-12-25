@@ -5,8 +5,10 @@ export type FpsLimit = 'auto' | 15 | 30 | 60
 export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
 export type AudioQuality = 'voice' | 'music'
 export type ScreenPriority = 'balanced' | 'text' | 'motion'
+export type AppTheme = 'ice-blue' | 'warm'
 
 export type CallSettings = {
+  theme: AppTheme
   screenResolution: ScreenResolution
   screenFps: FpsLimit
   screenPriority: ScreenPriority
@@ -24,6 +26,7 @@ export type CallSettings = {
 }
 
 export const DEFAULT_SETTINGS: CallSettings = {
+  theme: 'ice-blue',
   screenResolution: 'auto',
   screenFps: 'auto',
   screenPriority: 'balanced',
@@ -63,6 +66,18 @@ const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000, 20_000_000
 const cameraBitrates = [1_000_000, 2_500_000, 5_000_000, 10_000_000] as const
 const videoCodecs: readonly VideoCodecPreference[] = ['auto', 'H264', 'VP9', 'AV1']
 const audioQualities: readonly AudioQuality[] = ['voice', 'music']
+const themes: readonly AppTheme[] = ['ice-blue', 'warm']
+const themeMetaColors: Record<AppTheme, string> = {
+  'ice-blue': '#dff0fc',
+  warm: '#f8e3cf',
+}
+
+/** Sync the document theme attribute and browser theme-color metadata. */
+export function applyTheme(theme: AppTheme) {
+  if (typeof document === 'undefined') return
+  document.documentElement.dataset.theme = theme
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeMetaColors[theme])
+}
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback
@@ -76,6 +91,7 @@ export function sanitizeSettings(raw: unknown): CallSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS }
   const input = raw as Record<string, unknown>
   return {
+    theme: pick(input.theme, themes, DEFAULT_SETTINGS.theme),
     screenResolution: pick(input.screenResolution, screenResolutions, DEFAULT_SETTINGS.screenResolution),
     screenFps: pick(input.screenFps, fpsLimits, DEFAULT_SETTINGS.screenFps),
     screenPriority: pick(input.screenPriority, ['balanced', 'text', 'motion'] as const, DEFAULT_SETTINGS.screenPriority),
