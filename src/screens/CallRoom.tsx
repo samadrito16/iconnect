@@ -5,6 +5,7 @@ import { CallIcon, type CallIconName } from '../components/CallIcon'
 import { SharedScreen } from '../components/SharedScreen'
 import { ConnectionStats } from '../components/ConnectionStats'
 import type { CallSession, CallView } from '../call/session'
+import { useCallAudioContext } from '../media/speaking'
 import type { CallSettings } from '../settings'
 import { seats } from '../room'
 
@@ -14,10 +15,14 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
 }) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
   const [statsOpen, setStatsOpen] = useState(false)
+  const [pinnedUid, setPinnedUid] = useState<string | null>(null)
+  const getAudioContext = useCallAudioContext()
   const statsId = useId()
   const { roster, peers, uid, stage, notice } = view
   const members = seats.flatMap(seat => roster[seat] ? [roster[seat]!] : [])
   const remoteMembers = members.filter(member => member.uid !== uid)
+  const pinnedMember = remoteMembers.find(member => member.uid === pinnedUid)
+  if (pinnedUid && !pinnedMember) setPinnedUid(null)
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
   const presenterName = members.find(member => member.uid === presenter?.uid)?.name
   const presenterPeer = presenter && presenter.uid !== uid ? peers[presenter.uid] : undefined
@@ -31,7 +36,9 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const ready = stage === 'In call'
   const statusMessage = notice ?? (ready ? undefined : stage)
   const hasScreen = Boolean(presenter || view.screen)
+  const pinLayout = Boolean(pinnedMember && !hasScreen)
   const solo = members.length <= 1
+  const group = members.length >= 3
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
 
   async function copyLink() {
@@ -57,8 +64,8 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         {settingsButton}
       </div>
     </header>
-    <main className={`call${solo ? ' solo-call' : ''}${hasScreen ? ' screen-share' : ''}`}>
-      {showStats && <div id={statsId} hidden={!statsOpen}>
+    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}`}>
+      {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
         {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
       </div>}
       {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
@@ -67,12 +74,16 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
           reconnecting={screenReconnecting} />}
         <section className="call-grid" aria-label="Participants" tabIndex={hasScreen ? 0 : undefined}>
-          <CameraTile name={name} track={video} mic={Boolean(audio)} local />
+          <CameraTile name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
+            getAudioContext={getAudioContext} local />
           {remoteMembers.map(member => {
             const peer = peers[member.uid]
             return <CameraTile key={member.uid} name={member.name}
               track={member.camera ? peer?.tracks.camera : undefined}
-              audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
+              camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
+              getAudioContext={getAudioContext}
+              pinned={pinnedMember?.uid === member.uid}
+              onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
               retry={() => session.retryPeer(member.uid)} />
           })}
         </section>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { MicOff, VideoOff } from 'lucide-react'
+import { MicOff, Pin, PinOff, VideoOff } from 'lucide-react'
+import { useSpeaking } from '../media/speaking'
 
 export function VideoFeed({ track, label, mirror = false, ref, onPlaying }: {
   track: MediaStreamTrack; label: string; mirror?: boolean; ref?: RefObject<HTMLVideoElement | null>; onPlaying?: () => void
@@ -64,29 +65,51 @@ export function RemoteAudio({ track, label }: { track: MediaStreamTrack; label: 
   </>
 }
 
-export function Avatar({ name }: { name: string }) {
+export function Avatar({ name, speaking = false }: { name: string; speaking?: boolean }) {
   const initials = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase()
-  return <span className="avatar" aria-hidden="true">{initials || <VideoOff size={25} />}</span>
+  return <span className={speaking ? 'avatar avatar-speaking' : 'avatar'}
+    role={speaking ? 'img' : undefined} aria-label={speaking ? 'Speaking' : undefined} aria-hidden={!speaking}>
+    {initials || <VideoOff size={25} />}
+  </span>
 }
 
 export function CameraTile({
-  name, track, mic, audio, local, status, retry,
+  name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext,
 }: {
-  name: string; track?: MediaStreamTrack; audio?: MediaStreamTrack; mic?: boolean
+  name: string; track?: MediaStreamTrack; audio?: MediaStreamTrack; camera: boolean; mic: boolean
   local?: boolean; status?: string; retry?: () => void
+  pinned?: boolean; onPin?: () => void
+  getAudioContext: () => AudioContext
 }) {
-  return <article className="camera-tile" aria-label={name}>
+  const speaking = useSpeaking(mic ? audio : undefined, getAudioContext)
+  const PinIcon = pinned ? PinOff : Pin
+  const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${name}`
+  return <article className={`camera-tile${pinned ? ' pinned' : ''}`} aria-label={name}>
     <div className="tile-frame">
-      {track ? <VideoFeed track={track} label={`${name} camera`} mirror={local} /> : <Avatar name={name} />}
-      {audio && <RemoteAudio track={audio} label={`${name} audio`} />}
+      {track ? <VideoFeed track={track} label={`${name} camera`} mirror={local} /> : <Avatar name={name} speaking={speaking} />}
+      {audio && !local && <RemoteAudio track={audio} label={`${name} audio`} />}
       {status && status !== 'Connected' && <div className="tile-status">
         {status === 'Unavailable' && retry ?
           <button onClick={retry}>Retry connection</button> : <span>{status}</span>}
       </div>}
     </div>
     <div className="tile-label">
-      <span>{name}{local ? ' (you)' : ''}</span>
-      {!mic && <MicOff size={15} aria-label="Microphone muted" />}
+      <div className="tile-name">
+        <span>{name}{local ? ' (you)' : ''}</span>
+        {track && <svg className="speaking-bars" width="13" height="13" viewBox="0 0 13 13" fill="currentColor"
+          role="img" aria-hidden={!speaking} aria-label={speaking ? 'Speaking' : undefined}>
+          <rect x="1" y="4" width="2" height="5" rx="1" />
+          <rect x="5.5" y="1.5" width="2" height="10" rx="1" />
+          <rect x="10" y="3" width="2" height="7" rx="1" />
+        </svg>}
+      </div>
+      <div className="tile-actions">
+        {!mic && <MicOff size={15} role="img" aria-label="Microphone muted" />}
+        {!camera && <VideoOff size={15} role="img" aria-label="Camera off" />}
+        {onPin && <button type="button" className="tile-pin" aria-label={pinLabel} title={pinLabel} onClick={onPin}>
+          <PinIcon size={15} aria-hidden="true" />
+        </button>}
+      </div>
     </div>
   </article>
 }

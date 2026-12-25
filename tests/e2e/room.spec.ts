@@ -395,6 +395,22 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   await connect(bryn)
   await hasFrames(alex, 'Bryn camera')
   await hasFrames(bryn, 'Alex camera')
+  const alexTile = bryn.getByRole('article', { name: 'Alex' })
+  const brynTile = bryn.getByRole('article', { name: 'Bryn' })
+  await expect(alexTile.getByLabel('Camera off')).toHaveCount(0)
+  await alexTile.getByRole('button', { name: 'Pin Alex' }).click()
+  await expect(alexTile.getByRole('button', { name: 'Unpin Alex' })).toBeFocused()
+  expect((await alexTile.boundingBox())!.width).toBeGreaterThan((await brynTile.boundingBox())!.width)
+  await expect(alex.getByRole('button', { name: 'Pin Bryn' })).toBeVisible()
+  await alex.getByRole('button', { name: 'Turn camera off' }).click()
+  await expect(alexTile.getByLabel('Camera off')).toBeVisible()
+  await expect(alex.getByRole('article', { name: 'Alex' }).getByLabel('Camera off')).toBeVisible()
+  await expect(alexTile.getByRole('button', { name: 'Unpin Alex' })).toBeVisible()
+  await alex.getByRole('button', { name: 'Turn camera on' }).click()
+  await hasFrames(bryn, 'Alex camera')
+  await expect(alexTile.getByLabel('Camera off')).toHaveCount(0)
+  await alexTile.getByRole('button', { name: 'Unpin Alex' }).click()
+  expect((await alexTile.boundingBox())!.width).toBeCloseTo((await brynTile.boundingBox())!.width)
   await alex.getByRole('button', { name: 'Mute microphone' }).click()
   await expect(bryn.getByRole('article', { name: 'Alex' }).getByLabel('Microphone muted')).toBeVisible()
   await alex.getByRole('button', { name: 'Unmute microphone' }).click()
@@ -542,7 +558,7 @@ test('a 1440p share uses the desktop viewport while leaving the controls fully v
   expect((await video.boundingBox())!.height).toBeGreaterThan(100)
 })
 
-test('the opt-in header panel updates with live camera and screen stats without covering the cameras', async ({ browser, baseURL }) => {
+test('the opt-in stats overlay shows live camera and screen stats without shifting the meeting', async ({ browser, baseURL }) => {
   const statsUrl = new URL(baseURL!)
   statsUrl.searchParams.set('stats', '1')
   const alex = await guest(browser, 'Alex', statsUrl.href, true)
@@ -583,10 +599,14 @@ test('the opt-in header panel updates with live camera and screen stats without 
   expect(copyButton!.x + copyButton!.width).toBeLessThan(settings!.x)
   const panel = alex.getByRole('region', { name: 'Connection stats' })
   const cameras = alex.getByRole('region', { name: 'Participants' })
-  const panelBox = (await panel.boundingBox())!
-  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual((await cameras.boundingBox())!.y)
+  const stage = alex.getByRole('region', { name: 'Shared screen' })
+  const controls = alex.getByRole('navigation', { name: 'Call controls' })
+  const meetingBounds = () => Promise.all([stage, cameras, controls].map(part => part.boundingBox()))
+  const openBounds = await meetingBounds()
+  expect((await panel.boundingBox())!.width).toBeLessThan((await alex.getByRole('main').boundingBox())!.width / 2)
   await stats.click()
   await expect(peer).toBeHidden()
+  expect(await meetingBounds()).toEqual(openBounds)
 })
 
 type VideoPressure = { peers: Set<RTCPeerConnection>; samples: number }
@@ -683,6 +703,93 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
     '': { degradationPreference: 'balanced', scale: 1 },
   })
   expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
+})
+
+test('speaking cues follow each microphone across camera, pin and screen share changes', async ({ browser, baseURL }) => {
+  async function useTestMic(page: Page) {
+    await page.evaluate(() => {
+      const media = navigator.mediaDevices
+      const capture = media.getUserMedia.bind(media)
+      const share = media.getDisplayMedia.bind(media)
+      function makeSignal(audio: AudioContext, volume: number) {
+        const oscillator = audio.createOscillator()
+        const gain = audio.createGain()
+        gain.gain.value = volume
+        const output = audio.createMediaStreamDestination()
+        oscillator.connect(gain).connect(output)
+        oscillator.start()
+        return { gain, track: output.stream.getAudioTracks()[0] }
+      }
+      media.getUserMedia = async constraints => {
+        if (!constraints?.audio) return capture(constraints)
+        const audio = new AudioContext()
+        await audio.resume()
+        const mic = makeSignal(audio, 0)
+        Object.assign(window, { testMicGain: mic.gain })
+        return new MediaStream([mic.track])
+      }
+      media.getDisplayMedia = async options => {
+        const audio = new AudioContext()
+        await audio.resume()
+        const stream = await share(options)
+        stream.addTrack(makeSignal(audio, 0.4).track)
+        return stream
+      }
+    })
+  }
+
+  const setMicLevel = (page: Page, volume: number) => page.evaluate(value => {
+    const { testMicGain } = window as Window & { testMicGain?: GainNode }
+    if (!testMicGain) throw new Error('Test microphone is not active')
+    testMicGain.gain.value = value
+  }, volume)
+  const alex = await guest(browser, 'Alex', baseURL!)
+  await useTestMic(alex)
+  await connect(alex, 'Create room')
+  const bryn = await guest(browser, 'Bryn', alex.url())
+  await useTestMic(bryn)
+  await connect(bryn)
+  await bryn.setViewportSize({ width: 360, height: 680 })
+
+  await expect(micControl(alex)).toHaveAccessibleName('Unmute microphone')
+  await micControl(alex).click()
+  await micControl(bryn).click()
+  const local = alex.getByRole('article', { name: 'Alex' }).getByRole('img', { name: 'Speaking' })
+  const remoteTile = bryn.getByRole('article', { name: 'Alex' })
+  const remote = remoteTile.getByRole('img', { name: 'Speaking' })
+  const other = bryn.getByRole('article', { name: 'Bryn' }).getByRole('img', { name: 'Speaking' })
+  await expect(remote).toHaveCount(0)
+  await setMicLevel(alex, 0.4)
+  await expect(local).toHaveClass(/avatar-speaking/)
+  await expect(remote).toHaveClass(/avatar-speaking/)
+  await expect(remote).toHaveCSS('animation-name', 'none')
+  expect(await remote.evaluate(element => getComputedStyle(element, '::after').animationName)).toBe('speaking-ring')
+  await expect(other).toHaveCount(0)
+
+  await setMicLevel(bryn, 0.4)
+  await expect(other).toBeVisible()
+  await expect(remote).toBeVisible()
+  await remoteTile.getByRole('button', { name: 'Pin Alex' }).click()
+  await alex.getByRole('button', { name: 'Turn camera on' }).click()
+  await expect(remote).toHaveClass('speaking-bars')
+  await expect(remote.locator('rect').first()).toHaveCSS('animation-name', 'speaking-bar')
+
+  await bryn.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(remote.locator('rect').first()).toHaveCSS('animation-name', 'none')
+  await expect(remote).toBeVisible()
+  await setMicLevel(bryn, 0)
+  await expect(other).toHaveCount(0)
+  await alex.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(bryn, 'Shared screen video')
+  await expect(remote).toBeVisible()
+
+  await micControl(alex).click()
+  await expect(local).toHaveCount(0)
+  await expect(remoteTile.getByLabel('Microphone muted')).toBeVisible()
+  await expect(remote).toHaveCount(0)
+  const sharedAudio = bryn.getByRole('region', { name: 'Shared screen' }).locator('audio')
+  await expect.poll(() => sharedAudio.evaluate(element => (element as HTMLAudioElement).paused)).toBe(false)
+  await expect(remote).toHaveCount(0)
 })
 
 test('screen audio negotiates 128 kbps Opus and preserves distinct playback channels', async ({ browser, baseURL }) => {
@@ -953,10 +1060,37 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   await connect(bryn)
   const casey = await guest(browser, 'Casey', alex.url())
   await connect(casey)
+  const cameras = alex.getByRole('region', { name: 'Participants' }).getByRole('article')
+  const controls = alex.getByRole('navigation', { name: 'Call controls' })
+  async function expectRoomFits(count: number) {
+    await expect(cameras).toHaveCount(count)
+    for (const size of [{ width: 1470, height: 828 }, { width: 320, height: 640 }, { width: 700, height: 360 }]) {
+      await alex.setViewportSize(size)
+      await expect(controls).toBeInViewport({ ratio: 1 })
+      for (const camera of await cameras.all()) {
+        await expect(camera).toBeInViewport({ ratio: 1 })
+        expect((await camera.locator('.tile-frame').boundingBox())!.height).toBeGreaterThan(24)
+      }
+      const screen = alex.getByRole('region', { name: 'Shared screen' })
+      if (await screen.count()) await expect(screen).toBeInViewport({ ratio: 1 })
+      const pageSize = await alex.evaluate(() => ({
+        width: document.documentElement.scrollWidth,
+        height: document.documentElement.scrollHeight,
+      }))
+      expect(pageSize.width).toBeLessThanOrEqual(size.width)
+      expect(pageSize.height).toBeLessThanOrEqual(size.height)
+    }
+  }
+  await expectRoomFits(3)
   const dev = await guest(browser, 'Dev', alex.url())
   const em = await guest(browser, 'Em', alex.url())
   await Promise.all([dev, em].map(page => page.getByRole('button', { name: 'Join room' }).click()))
   await expect(alex.getByText('4 / 4 participants')).toBeVisible()
+  await expectRoomFits(4)
+  const pinned = cameras.filter({ has: alex.getByRole('button', { name: 'Pin Bryn' }) })
+  await pinned.getByRole('button', { name: 'Pin Bryn' }).click()
+  await expectRoomFits(4)
+  await pinned.getByRole('button', { name: 'Unpin Bryn' }).click()
   await expect.poll(async () => {
     const full = await Promise.all([dev, em].map(page => page.getByText('This room has four participants.', { exact: false }).count()))
     return full[0] + full[1]
@@ -969,8 +1103,12 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
     await expect(page.getByText('Connecting', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Retry connection' })).toHaveCount(0)
   }
+  await alex.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await hasFrames(alex, 'Shared screen video')
+  await expectRoomFits(4)
   await bryn.close()
   await expect(alex.getByText('3 / 4 participants')).toBeVisible({ timeout: 15_000 })
+  await expectRoomFits(3)
   await rejected.getByRole('button', { name: 'Retry join' }).click()
   await expect(alex.getByText('4 / 4 participants')).toBeVisible()
 })

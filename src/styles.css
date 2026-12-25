@@ -313,13 +313,14 @@ input:not([type="checkbox"]):focus, .choice-trigger:focus-visible {
 
 .app-window.in-call { width: min(100%, 1450px); margin: 0 auto; }
 .call { position: relative; display: flex; flex-direction: column; gap: 14px; padding: clamp(16px, 2.5vw, 30px); }
-.app-backdrop:has(.screen-share) { height: 100vh; height: 100dvh; min-height: 320px; padding: 8px; }
-body:has(.screen-share) { min-height: 0; }
-.app-window.in-call:has(.screen-share) { width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.in-call:has(.screen-share) > .call-header { flex: none; min-height: 46px; padding: 4px 14px; }
-.in-call:has(.screen-share) .call-header-actions .button { min-height: 34px; padding-block: 5px; }
-.call.screen-share { flex: 1; min-height: 0; padding: 8px 12px; gap: 8px; }
-.screen-share > :not(.call-stage) { flex: none; }
+.app-backdrop:has(:is(.screen-share, .group-call, .pinned-call)) { height: 100vh; height: 100dvh; min-height: 320px; padding: 8px; }
+body:has(:is(.screen-share, .group-call, .pinned-call)) { min-height: 0; }
+.app-window.in-call:has(:is(.screen-share, .group-call, .pinned-call)) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app-window.in-call:has(.screen-share) { width: 100%; }
+.in-call:has(:is(.screen-share, .group-call, .pinned-call)) > .call-header { flex: none; min-height: 46px; padding: 4px 14px; }
+.in-call:has(:is(.screen-share, .group-call, .pinned-call)) .call-header-actions .button { min-height: 34px; padding-block: 5px; }
+.call:is(.screen-share, .group-call, .pinned-call) { flex: 1; min-height: 0; padding: 8px 12px; gap: 8px; }
+.call:is(.screen-share, .group-call, .pinned-call) > :not(.call-stage) { flex: none; }
 .call-header { flex-wrap: wrap; gap: 6px 12px; }
 .call-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; }
 .call-header-actions .button { min-height: 38px; white-space: nowrap; }
@@ -329,8 +330,16 @@ body:has(.screen-share) { min-height: 0; }
 .manual-link { max-width: 550px; }
 .waiting, .share-note { color: var(--muted); font-size: 13px; margin: 0; }
 .call-stage, .call-grid { display: grid; gap: 12px; min-width: 0; }
+.stats-overlay {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: 6px;
+  inset-inline-end: 12px;
+  width: min(340px, 80%);
+}
 .connection-stats {
-  max-height: min(30dvh, 260px);
+  max-height: min(46dvh, 360px);
+  box-shadow: 0 8px 20px rgba(45, 27, 20, .24);
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
@@ -387,6 +396,14 @@ body:has(.screen-share) { min-height: 0; }
   font-size: clamp(18px, 3vw, 29px);
   font-weight: 550;
 }
+.avatar-speaking { position: relative; }
+.avatar-speaking::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 1px solid #ffd1a3;
+  border-radius: 50%;
+}
 .tile-label {
   min-height: 38px;
   display: flex;
@@ -399,7 +416,31 @@ body:has(.screen-share) { min-height: 0; }
   font-weight: 550;
 }
 .tile-label svg { flex: none; color: var(--muted); }
-.tile-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-name { display: flex; min-width: 0; align-items: center; gap: 4px; }
+.tile-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-label .speaking-bars { color: var(--accent); }
+.speaking-bars[aria-hidden="true"] { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .avatar-speaking::after { animation: speaking-ring 1.15s ease-in-out infinite alternate; }
+  .speaking-bars[aria-hidden="false"] rect {
+    transform-origin: center;
+    animation: speaking-bar 600ms ease-in-out infinite alternate;
+  }
+  .speaking-bars rect:nth-child(2) { animation-delay: -180ms; }
+  .speaking-bars rect:nth-child(3) { animation-delay: -390ms; }
+  @keyframes speaking-ring { to { transform: scale(1.07); opacity: .45; } }
+  @keyframes speaking-bar { to { transform: scaleY(.45); } }
+}
+.tile-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.tile-pin {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+}
+.tile-pin:hover, .pinned .tile-pin { background: rgba(146, 80, 51, .13); }
+.pinned .tile-pin svg { color: var(--accent); }
 .tile-status, .play-media { position: absolute; top: 8px; font-size: 12px; }
 .tile-status { left: 8px; }
 .play-media { right: 8px; z-index: 1; }
@@ -419,6 +460,19 @@ body:has(.screen-share) { min-height: 0; }
 }
 .presenting .call-grid { min-height: 0; grid-template-columns: minmax(0, 1fr); align-content: start; overflow: auto; }
 .presenting .call-grid .tile-frame { aspect-ratio: 16 / 9; height: auto; }
+:is(.group-call, .pinned-call) .call-stage { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+:is(.group-call, .pinned-call) .call-grid { min-height: 0; grid-auto-rows: minmax(0, 1fr); gap: 8px; }
+.group-call .presenting .call-grid { align-content: stretch; overflow: visible; }
+:is(.group-call, .pinned-call) .camera-tile { display: grid; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
+:is(.group-call, .pinned-call) .call-grid .tile-frame { aspect-ratio: auto; min-height: 0; container-type: size; }
+:is(.group-call, .pinned-call) .tile-frame video { object-fit: contain; }
+:is(.group-call, .pinned-call) .avatar { width: min(82px, 65cqh, 60%); }
+:is(.group-call, .pinned-call) .tile-label { min-height: 26px; padding: 3px 8px; }
+.pinned-call .call-grid { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) clamp(128px, 26%, 230px); }
+.pinned-call .call-grid:has(> :nth-child(3)) { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.pinned-call .call-grid:has(> :nth-child(4)) { grid-template-rows: repeat(3, minmax(0, 1fr)); }
+.pinned-call .camera-tile.pinned { grid-area: 1 / 1 / -1 / 2; }
+.pinned-call .camera-tile:not(.pinned) { grid-column: 2; }
 .screen-stage { min-height: 0; display: flex; flex-direction: column; }
 .screen-head { display: flex; align-items: center; gap: 8px; padding-inline: 12px 4px; color: var(--ink); font-size: 13px; font-weight: 550; }
 .screen-head > svg { color: var(--accent); flex: none; }
@@ -493,9 +547,10 @@ body:has(.screen-share) { min-height: 0; }
   box-shadow: inset 0 1px rgba(255, 226, 194, .23);
 }
 .call-control.leave:hover { background: #b34621; }
-.screen-share .call-controls { padding: 4px; }
-.screen-share .call-control { min-height: 48px; grid-template-rows: 24px auto; gap: 2px; padding: 4px 2px; }
-.screen-share .control-icon, .screen-share .control-icon svg { width: 24px; height: 24px; }
+.call:is(.screen-share, .group-call, .pinned-call) .call-controls { padding: 4px; }
+.call:is(.screen-share, .group-call, .pinned-call) .call-control { min-height: 48px; grid-template-rows: 24px auto; gap: 2px; padding: 4px 2px; }
+.call:is(.screen-share, .group-call, .pinned-call) .control-icon,
+.call:is(.screen-share, .group-call, .pinned-call) .control-icon svg { width: 24px; height: 24px; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-window { background: #fff5ec; }
 }
@@ -508,13 +563,33 @@ body:has(.screen-share) { min-height: 0; }
   .site-header { padding-inline: 20px; }
 }
 @media (max-width: 760px) and (orientation: portrait) {
-  .call-stage.presenting { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 8px; }
+  .pinned-call .call-grid:has(> .pinned) {
+    grid-template-columns: none;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) clamp(88px, 22dvh, 150px);
+    grid-auto-flow: column;
+  }
+  .pinned-call .camera-tile.pinned { grid-area: 1 / 1; }
+  .pinned-call .call-grid:has(> :nth-child(3)) .camera-tile.pinned { grid-column-end: span 2; }
+  .pinned-call .call-grid:has(> :nth-child(4)) .camera-tile.pinned { grid-column-end: span 3; }
+  .pinned-call .camera-tile:not(.pinned) { grid-area: 2 / auto; }
+  .call-stage.presenting, .group-call .call-stage.presenting {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
   .presenting .call-grid {
     grid-template-columns: none;
     grid-auto-flow: column;
     grid-auto-columns: clamp(96px, 26vw, 136px);
     overflow-x: auto;
   }
+  .group-call .presenting .call-grid { grid-auto-columns: minmax(0, 1fr); }
+  .group-call .presenting .call-grid .tile-frame { aspect-ratio: 16 / 9; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .group-call .call-stage.presenting { grid-template-columns: minmax(0, 1fr) min(42vw, 242px); }
+  .group-call .presenting .call-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .header-settings { min-height: 38px; padding: 6px 12px; }
 .settings-backdrop {
