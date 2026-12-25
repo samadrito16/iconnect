@@ -1,6 +1,6 @@
 export type VideoStat = {
   id: string; mid?: string; direction: 'Sent' | 'Received'; width?: number; height?: number
-  fps?: number; mbps?: number; codec?: string; encoder?: string; limited: boolean
+  fps?: number; mbps?: number; bytesReceived?: number; codec?: string; encoder?: string; limited: boolean
   limitation?: 'cpu' | 'bandwidth'
   capture?: { width?: number; height?: number; fps?: number }
   sendSettings?: { maxFps?: number; maxMbps?: number; scale?: number }
@@ -63,6 +63,7 @@ export function readStats(report: RTCStatsReport, previous: Map<string, Counter>
       height: stat.frameHeight,
       fps: stat.framesPerSecond ?? (frameDelta >= 0 && elapsed > 0 ? frameDelta * 1000 / elapsed : undefined),
       mbps: bitrate(counter, prior),
+      ...(!outbound && typeof stat.bytesReceived === 'number' ? { bytesReceived: stat.bytesReceived } : {}),
       codec,
       encoder: outbound ? stat.encoderImplementation : undefined,
       capture: source ? { width: source.width, height: source.height, fps: source.framesPerSecond } : undefined,

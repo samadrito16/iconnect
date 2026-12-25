@@ -174,8 +174,58 @@ test('cameras and screen coexist through a late join, competing shares, and nati
   await expect(late.getByRole('region', { name: 'Shared screen' })).toHaveCount(0)
 })
 
+test('video senders redivide the upload budget as viewers join and leave', async ({ browser, baseURL }) => {
+  const presenter = await guest(browser, 'Alex', baseURL!, true)
+  await presenter.evaluate(() => {
+    const peers = new Set<RTCPeerConnection>()
+    Object.assign(window, { budgetPeers: peers })
+    const addTransceiver = RTCPeerConnection.prototype.addTransceiver
+    RTCPeerConnection.prototype.addTransceiver = function (...args) {
+      peers.add(this)
+      return addTransceiver.apply(this, args)
+    }
+  })
+  const senderSettings = () => presenter.evaluate(() => {
+    const { budgetPeers, testShare } = window as Window & {
+      budgetPeers?: Set<RTCPeerConnection>; testShare?: MediaStreamTrack
+    }
+    return [...budgetPeers ?? []].filter(peer => peer.connectionState === 'connected').map(peer =>
+      Object.fromEntries(peer.getSenders().filter(sender => sender.track?.kind === 'video').map(sender => {
+        const { maxBitrate, priority } = sender.getParameters().encodings[0] ?? {}
+        return [sender.track === testShare ? 'screen' : 'camera', { maxBitrate, priority }]
+      })),
+    )
+  })
+  const expectBudget = (viewers: number, camera: number, screen?: number) =>
+    expect.poll(senderSettings).toEqual(Array.from({ length: viewers }, () => ({
+      camera: { maxBitrate: camera, priority: 'low' },
+      ...(screen ? { screen: { maxBitrate: screen, priority: 'high' } } : {}),
+    })))
+
+  await connect(presenter, 'Create room')
+  const first = await guest(browser, 'Bryn', presenter.url())
+  await connect(first)
+  await expectBudget(1, 5_000_000)
+  await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await expectBudget(1, 1_000_000, 19_000_000)
+
+  const second = await guest(browser, 'Casey', presenter.url())
+  await connect(second)
+  const third = await guest(browser, 'Drew', presenter.url())
+  await connect(third)
+  await expectBudget(3, 333_333, 6_333_333)
+  await third.getByRole('button', { name: 'Leave' }).click()
+  await expectBudget(2, 500_000, 9_500_000)
+  await presenter.getByRole('button', { name: 'Stop sharing' }).click()
+  await expectBudget(2, 2_500_000)
+})
+
 test('a 1440p share uses the desktop viewport while leaving the controls fully visible', async ({ browser, baseURL }) => {
   const presenter = await guest(browser, 'Alex', baseURL!, false, { width: 2560, height: 1440 })
+  await presenter.getByRole('button', { name: 'Settings' }).click()
+  const dialog = presenter.getByRole('dialog', { name: 'Call & media settings' })
+  await dialog.getByRole('group', { name: 'Screen sharing' }).getByLabel('Resolution').selectOption('1440p')
+  await dialog.getByRole('button', { name: 'Done' }).click()
   await connect(presenter, 'Create room')
   const viewer = await guest(browser, 'Bryn', presenter.url())
   await viewer.setViewportSize({ width: 1440, height: 800 })
@@ -330,7 +380,7 @@ test('sustained bandwidth pressure leaves the presenting camera and screen setti
   })
   expect(configurations).toMatchObject({
     motion: { degradationPreference: 'maintain-resolution', maxFramerate: 30 },
-    text: { degradationPreference: 'maintain-resolution', scale: 1 },
+    '': { degradationPreference: 'balanced', scale: 1 },
   })
   expect(configurations.motion.scale).toBeCloseTo(Math.max(1, (configurations.motion.shortSide ?? 0) / 480))
 })

@@ -8,7 +8,7 @@ import {
 type Option<T extends string | number> = { value: T; label: string }
 
 const screenResolutionOptions: Option<ScreenResolution>[] = [
-  { value: 'auto', label: 'Auto (1440p / MacBook)' },
+  { value: 'auto', label: 'Auto (1080p max)' },
   { value: 'native', label: 'Native (source size)' },
   { value: '720p', label: '720p (1280 × 720)' },
   { value: '1080p', label: '1080p (1920 × 1080)' },
@@ -30,7 +30,8 @@ const screenFpsOptions: Option<FpsLimit>[] = [
 ]
 
 const screenPriorityOptions: Option<ScreenPriority>[] = [
-  { value: 'text', label: 'Text clarity (Recommended)' },
+  { value: 'balanced', label: 'Balanced (Recommended)' },
+  { value: 'text', label: 'Text clarity (Prioritize sharpness)' },
   { value: 'motion', label: 'Motion (Higher frame rate)' },
 ]
 
@@ -52,8 +53,8 @@ const cameraResolutionOptions: Option<CameraResolution>[] = [
 const cameraBitrateOptions: Option<CallSettings['cameraBitrate']>[] = [
   { value: 1_000_000, label: '1 Mbps' },
   { value: 2_500_000, label: '2.5 Mbps' },
-  { value: 5_000_000, label: '5 Mbps' },
-  { value: 10_000_000, label: '10 Mbps (Default)' },
+  { value: 5_000_000, label: '5 Mbps (Default)' },
+  { value: 10_000_000, label: '10 Mbps' },
 ]
 
 const presentingCameraOptions: Option<PresentingCameraHeight>[] = [
@@ -69,7 +70,7 @@ const audioQualityOptions: Option<AudioQuality>[] = [
 ]
 
 const codecOptions: Option<VideoCodecPreference>[] = [
-  { value: 'auto', label: 'Auto (Based on content priority)' },
+  { value: 'auto', label: 'Auto (H.264 hardware first)' },
   { value: 'H264', label: 'H.264 (Low CPU)' },
   { value: 'VP9', label: 'VP9 (Crisp text)' },
   { value: 'AV1', label: 'AV1 (Max efficiency)' },
@@ -150,7 +151,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('screenFps', value)} />
           <SelectRow label="Content priority" value={settings.screenPriority} options={screenPriorityOptions}
             onChange={value => set('screenPriority', value)} />
-          <SelectRow label="Max bitrate" value={settings.screenBitrate} options={screenBitrateOptions} numeric
+          <SelectRow label="Total video bitrate while sharing" value={settings.screenBitrate} options={screenBitrateOptions} numeric
             onChange={value => set('screenBitrate', value)} />
         </fieldset>
 
@@ -160,7 +161,7 @@ export function SettingsModal({ settings, onChange, onClose }: {
             onChange={value => set('cameraResolution', value)} />
           <SelectRow label="Frame rate" value={settings.cameraFps} options={fpsOptions} numeric
             onChange={value => set('cameraFps', value)} />
-          <SelectRow label="Max bitrate" value={settings.cameraBitrate} options={cameraBitrateOptions} numeric
+          <SelectRow label="Total camera bitrate" value={settings.cameraBitrate} options={cameraBitrateOptions} numeric
             onChange={value => set('cameraBitrate', value)} />
           <SelectRow label="During screen share" value={settings.presentingCameraHeight} options={presentingCameraOptions} numeric
             onChange={value => set('presentingCameraHeight', value)} />

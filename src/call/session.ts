@@ -243,6 +243,7 @@ export class CallSession {
 
   private setRoster(roster: Roster, room: RoomConnection) {
     const ids = new Set(seats.map(seat => roster[seat]?.uid).filter(Boolean))
+    const viewerCount = ids.size - Number(ids.has(this.view.uid))
     const views = { ...this.view.peers }
     for (const [uid, peer] of this.peers) {
       if (ids.has(uid)) continue
@@ -251,17 +252,18 @@ export class CallSession {
       this.peerRebuilds.delete(uid)
       delete views[uid]
     }
+    for (const peer of this.peers.values()) peer.setViewerCount(viewerCount)
     this.update({ roster, peers: views })
     for (const member of Object.values(roster)) {
       if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
-      this.createPeer(member.uid, room)
+      this.createPeer(member.uid, room, viewerCount)
     }
     if (this.view.screen && this.view.presenter && !this.activePresenter() && !ids.has(this.view.uid)) {
       void this.stopSharing()
     }
   }
 
-  private createPeer(uid: string, room: RoomConnection) {
+  private createPeer(uid: string, room: RoomConnection, viewerCount: number) {
     const attempts = this.peerRebuilds.get(uid) ?? 0
     const peer = new Peer(room, this.view.uid, uid, new RelayCredentials(room), view => {
       if (this.peers.get(uid) !== peer) return
@@ -275,9 +277,10 @@ export class CallSession {
       this.update({ peers: { ...this.view.peers, [uid]: {
         status: 'Reconnecting', tracks: {}, stats: { video: [] },
       } } })
-      this.createPeer(uid, room)
+      this.createPeer(uid, room, this.peers.size + 1)
     }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)))
     this.peers.set(uid, peer)
+    peer.setViewerCount(viewerCount)
     peer.setPresenting(this.isPresenting())
     peer.setTracks(this.outgoing())
     peer.start()

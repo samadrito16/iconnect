@@ -1,9 +1,8 @@
 import {
   DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
-  type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
+  type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
-export const MAX_VIDEO_BITRATE = 10_000_000
 export const PRESENTING_CAMERA_BITRATE = 1_000_000
 export const PRESENTING_CAMERA_FPS = 30
 export const PRESENTING_CAMERA_HEIGHT = 480
@@ -14,12 +13,10 @@ export const SCREEN_CODECS = ['video/VP9', 'video/AV1', 'video/H264', 'video/VP8
 export const AV1_CODECS = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'] as const
 const HELPER_CODECS = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03'])
 
-export function codecPreferenceFor(role: 'camera' | 'screen', codec: VideoCodecPreference, priority: ScreenPriority = 'text') {
-  if (codec === 'H264') return CAMERA_CODECS
+export function codecPreferenceFor(codec: VideoCodecPreference) {
   if (codec === 'VP9') return SCREEN_CODECS
   if (codec === 'AV1') return AV1_CODECS
-  if (role === 'camera') return CAMERA_CODECS
-  return priority === 'motion' ? CAMERA_CODECS : SCREEN_CODECS
+  return CAMERA_CODECS
 }
 
 export const screenTargetFps = (settings: CallSettings) => settings.screenFps === 'auto' ? 60 : settings.screenFps
@@ -83,18 +80,44 @@ export function preferVideoCodecs(
 export type ScreenFallbackState = { cpuConstrained: number; fallenBack: boolean }
 export const initialScreenFallback = (): ScreenFallbackState => ({ cpuConstrained: 0, fallenBack: false })
 
-/** Switch screen share to H.264 after 3 consecutive CPU-limited samples when not already on H.264. */
+/** Switch screen share to H.264 after 3 consecutive CPU-limited or low-FPS samples when not on H.264. */
 export function nextScreenFallback(
   previous: ScreenFallbackState,
   cpuLimited: boolean,
   codec?: string,
   allowFallback = true,
+  lowFps = false,
 ): { state: ScreenFallbackState; trigger: boolean } {
   if (!allowFallback || previous.fallenBack) return { state: previous, trigger: false }
   if (codec && /^video\/h264$/i.test(codec)) return { state: initialScreenFallback(), trigger: false }
-  if (!cpuLimited) return { state: initialScreenFallback(), trigger: false }
+  if (!cpuLimited && !lowFps) return { state: initialScreenFallback(), trigger: false }
   const cpuConstrained = previous.cpuConstrained + 1
   return { state: { cpuConstrained, fallenBack: false }, trigger: cpuConstrained >= 3 }
+}
+
+export type ScreenStallState = { since?: number; bytes?: number }
+
+/** Flag a stalled screen receiver only after 10s of mute with no inbound byte progress. */
+export function nextScreenStall(
+  previous: ScreenStallState,
+  muted: boolean,
+  bytesReceived: number | undefined,
+  now: number,
+): { state: ScreenStallState; stalled: boolean } {
+  if (!muted) return { state: {}, stalled: false }
+  if (previous.since === undefined) {
+    return { state: { since: now, bytes: bytesReceived }, stalled: false }
+  }
+  if (bytesReceived !== undefined) {
+    if (previous.bytes === undefined) {
+      if (bytesReceived > 0) return { state: { since: now, bytes: bytesReceived }, stalled: false }
+      return { state: { since: previous.since, bytes: 0 }, stalled: now - previous.since >= 10_000 }
+    }
+    if (bytesReceived > previous.bytes) {
+      return { state: { since: now, bytes: bytesReceived }, stalled: false }
+    }
+  }
+  return { state: previous, stalled: now - previous.since >= 10_000 }
 }
 
 export function presentingCameraScale(
@@ -117,12 +140,30 @@ export function screenScale(track: MediaStreamTrack | null | undefined, resoluti
   return Math.max(1, source.width / width, source.height / height)
 }
 
+function cameraBitrateCap(settings: CallSettings, presenting: boolean) {
+  const presentingCap = presenting ? presentingCameraCap(settings.presentingCameraHeight) : undefined
+  return Math.min(settings.cameraBitrate, presentingCap ?? settings.cameraBitrate)
+}
+
+export function videoBitrates(
+  settings: CallSettings, viewerCount: number, presenting: boolean,
+  { camera, screen }: { camera: boolean; screen: boolean },
+) {
+  const viewers = Math.max(1, viewerCount)
+  const cameraCap = cameraBitrateCap(settings, presenting)
+  // Preserve at least half of the share budget for the screen, even at full camera quality.
+  const cameraBudget = screen ? Math.min(cameraCap, Math.floor(settings.screenBitrate / 2)) : cameraCap
+  const screenBudget = settings.screenBitrate - (screen && camera ? cameraBudget : 0)
+  return { camera: Math.floor(cameraBudget / viewers), screen: Math.floor(screenBudget / viewers) }
+}
+
 export async function tuneSender(
   sender: RTCRtpSender,
   role: 'camera' | 'screen' | 'mic',
   presenting = false,
   settings: CallSettings = DEFAULT_SETTINGS,
   screenFps: number = screenTargetFps(settings),
+  videoBitrate?: number,
 ) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
@@ -133,15 +174,11 @@ export async function tuneSender(
     return
   }
   const throttledCamera = role === 'camera' && presenting && settings.presentingCameraHeight !== 'full'
-  const cap = presentingCameraCap(settings.presentingCameraHeight)
-  const maxBitrate = role === 'screen'
-    ? settings.screenBitrate
-    : throttledCamera && cap
-      ? Math.min(settings.cameraBitrate, cap)
-      : settings.cameraBitrate
+  const maxBitrate = videoBitrate ?? (role === 'screen' ? settings.screenBitrate : cameraBitrateCap(settings, presenting))
   const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution) : 1
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
+    encoding.priority = role === 'screen' ? 'high' : 'low'
     if (role === 'screen') {
       encoding.maxFramerate = screenFps
       if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
@@ -154,7 +191,9 @@ export async function tuneSender(
     }
   }
   parameters.degradationPreference = role === 'screen'
-    ? settings.screenPriority === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
+    ? settings.screenPriority === 'balanced'
+      ? 'balanced'
+      : settings.screenPriority === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
     : throttledCamera ? 'maintain-resolution' : 'balanced'
   try { await sender.setParameters(parameters) }
   catch {

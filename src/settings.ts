@@ -4,7 +4,7 @@ export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
 export type FpsLimit = 'auto' | 15 | 30 | 60
 export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
 export type AudioQuality = 'voice' | 'music'
-export type ScreenPriority = 'text' | 'motion'
+export type ScreenPriority = 'balanced' | 'text' | 'motion'
 
 export type CallSettings = {
   screenResolution: ScreenResolution
@@ -26,11 +26,11 @@ export type CallSettings = {
 export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
   screenFps: 'auto',
-  screenPriority: 'text',
+  screenPriority: 'balanced',
   screenBitrate: 20_000_000,
   cameraResolution: '1080p',
   cameraFps: 'auto',
-  cameraBitrate: 10_000_000,
+  cameraBitrate: 5_000_000,
   presentingCameraHeight: 480,
   videoCodec: 'auto',
   echoCancellation: true,
@@ -40,7 +40,8 @@ export const DEFAULT_SETTINGS: CallSettings = {
   showStats: false,
 }
 
-export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
+export const SETTINGS_STORAGE_KEY = 'iconnect.settings.v2'
+const LEGACY_SETTINGS_STORAGE_KEY = 'iconnect.settings.v1'
 
 const screenResolutions: readonly ScreenResolution[] = ['auto', 'native', '720p', '1080p', '1440p', 'macbook', '4k']
 const screenSizes = {
@@ -52,7 +53,8 @@ const screenSizes = {
 } as const
 
 export function screenTargetSize(resolution: ScreenResolution) {
-  return resolution === 'auto' || resolution === 'native' ? undefined : screenSizes[resolution]
+  if (resolution === 'native') return undefined
+  return resolution === 'auto' ? screenSizes['1080p'] : screenSizes[resolution]
 }
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
 const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
@@ -76,7 +78,7 @@ export function sanitizeSettings(raw: unknown): CallSettings {
   return {
     screenResolution: pick(input.screenResolution, screenResolutions, DEFAULT_SETTINGS.screenResolution),
     screenFps: pick(input.screenFps, fpsLimits, DEFAULT_SETTINGS.screenFps),
-    screenPriority: pick(input.screenPriority, ['text', 'motion'] as const, DEFAULT_SETTINGS.screenPriority),
+    screenPriority: pick(input.screenPriority, ['balanced', 'text', 'motion'] as const, DEFAULT_SETTINGS.screenPriority),
     screenBitrate: pick(input.screenBitrate, screenBitrates, DEFAULT_SETTINGS.screenBitrate),
     cameraResolution: pick(input.cameraResolution, cameraResolutions, DEFAULT_SETTINGS.cameraResolution),
     cameraFps: pick(input.cameraFps, fpsLimits, DEFAULT_SETTINGS.cameraFps),
@@ -96,7 +98,17 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'>): CallSettings {
   if (!target) return { ...DEFAULT_SETTINGS }
   try {
     const saved = target.getItem(SETTINGS_STORAGE_KEY)
-    return saved ? sanitizeSettings(JSON.parse(saved)) : { ...DEFAULT_SETTINGS }
+    if (saved) return sanitizeSettings(JSON.parse(saved))
+    const legacy = target.getItem(LEGACY_SETTINGS_STORAGE_KEY)
+    if (!legacy) return { ...DEFAULT_SETTINGS }
+    // Preserve camera and audio choices from v1 while adopting v2's smoother screen defaults.
+    const migrated = sanitizeSettings(JSON.parse(legacy))
+    return {
+      ...migrated,
+      screenResolution: DEFAULT_SETTINGS.screenResolution,
+      screenPriority: DEFAULT_SETTINGS.screenPriority,
+      videoCodec: DEFAULT_SETTINGS.videoCodec,
+    }
   } catch {
     return { ...DEFAULT_SETTINGS }
   }

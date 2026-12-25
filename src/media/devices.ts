@@ -34,20 +34,23 @@ export function captureInput(kind: 'video' | 'audio', deviceId?: string, setting
 }
 
 export const standardScreenConstraints: MediaTrackConstraints = {
-  width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 60, max: 60 },
+  width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 },
 }
 export const macbookScreenConstraints: MediaTrackConstraints = {
-  width: { ideal: 2560 }, height: { ideal: 1600 }, frameRate: { ideal: 60, max: 60 },
+  width: { ideal: 1728 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 },
 }
 
-export function screenContentHint(settings: CallSettings): 'motion' | 'text' {
+export function screenContentHint(settings: CallSettings): '' | 'motion' | 'text' {
+  if (settings.screenPriority === 'balanced') return ''
   return settings.screenPriority === 'motion' ? 'motion' : 'text'
 }
 
 export function applyScreenContentHint(track: MediaStreamTrack, settings: CallSettings) {
   if (!('contentHint' in track)) return
-  try { track.contentHint = screenContentHint(settings) }
+  const hint = screenContentHint(settings)
+  try { track.contentHint = hint }
   catch {
+    if (!hint) return
     try { track.contentHint = settings.screenPriority === 'text' ? 'detail' : 'motion' } catch { /* Optional hint. */ }
   }
 }
@@ -66,7 +69,7 @@ function isMacOS(env: ScreenEnvironment) {
   return Boolean(env.userAgent && /macintosh|mac os x/i.test(env.userAgent) && !/iphone|ipad|ipod/i.test(env.userAgent))
 }
 
-/** Pick 16:10 MacBook capture bounds on macOS non-16:9 displays, or 2K QHD otherwise. */
+/** Pick 16:10 1080p capture bounds on macOS non-16:9 displays, or 1080p otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
   const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
   if (settings.screenResolution !== 'auto') {
