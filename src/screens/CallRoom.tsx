@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { Check, ChevronDown, MailOpen, Upload, Users } from 'lucide-react'
 import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
@@ -74,11 +75,22 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const group = members.length >= 3
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
 
+  const tileTransitionName = (id: string) => `tile-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+  function runViewTransition(update: () => void) {
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown }
+    if (typeof doc.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      doc.startViewTransition(() => flushSync(update))
+    } else {
+      update()
+    }
+  }
+
   const localTile = {
     key: uid || 'local',
     cameraOn: Boolean(video),
     element: <CameraTile key={uid || 'local'} name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
-      getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />,
+      getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined}
+      viewTransitionName={tileTransitionName(uid || 'local')} local />,
   }
   const remoteTiles = remoteMembers.map(member => {
     const peer = peers[member.uid]
@@ -90,8 +102,9 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
         getAudioContext={getAudioContext}
         tileColor={tileColors[member.uid]}
+        viewTransitionName={tileTransitionName(member.uid)}
         pinned={pinnedMember?.uid === member.uid}
-        onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
+        onPin={() => runViewTransition(() => setPinnedUid(current => current === member.uid ? null : member.uid))}
         retry={() => session.retryPeer(member.uid)} />,
     }
   })
@@ -179,12 +192,12 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
     </header>
     <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}${draggingFiles ? ' call-dragging' : ''}`}
       onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
-      {draggingFiles && <div className="call-drop-overlay" aria-hidden="true">
+      <div className="call-drop-overlay" data-open={draggingFiles} hidden={!draggingFiles} aria-hidden="true">
         <div className="call-drop-card">
           <Upload size={28} aria-hidden="true" />
           <span>Drop to share</span>
         </div>
-      </div>}
+      </div>
       <div className="call-main">
         {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
           {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}

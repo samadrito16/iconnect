@@ -161,22 +161,25 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
       </button>
       {draft.length > 850 && <span className="chat-counter">{draft.length}/{MAX_CHAT_LENGTH}</span>}
     </form>
-    {lightbox && <div className="media-lightbox" role="dialog" aria-modal="true" aria-label={lightbox.name}
+    <div className="media-lightbox" data-open={Boolean(lightbox)} hidden={!lightbox} role="dialog" aria-modal="true"
+      aria-label={lightbox?.name ?? 'Media preview'}
       onClick={event => { if (event.target === event.currentTarget) setLightbox(null) }}>
-      <div className="media-lightbox-bar">
-        <span className="media-lightbox-title">{lightbox.name}</span>
-        <div className="media-lightbox-actions">
-          <a className="button secondary media-lightbox-btn" href={lightbox.url} download={lightbox.name}>
-            <Download size={15} aria-hidden="true" /> Download
-          </a>
-          <button type="button" className="button header-icon media-lightbox-close" aria-label="Close preview"
-            onClick={() => setLightbox(null)}>
-            <X size={18} aria-hidden="true" />
-          </button>
+      {lightbox && <>
+        <div className="media-lightbox-bar">
+          <span className="media-lightbox-title">{lightbox.name}</span>
+          <div className="media-lightbox-actions">
+            <a className="button secondary media-lightbox-btn" href={lightbox.url} download={lightbox.name}>
+              <Download size={15} aria-hidden="true" /> Download
+            </a>
+            <button type="button" className="button header-icon media-lightbox-close" aria-label="Close preview"
+              onClick={() => setLightbox(null)}>
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-      </div>
-      <img className="media-lightbox-img" src={lightbox.url} alt={lightbox.name} />
-    </div>}
+        <img className="media-lightbox-img" src={lightbox.url} alt={lightbox.name} />
+      </>}
+    </div>
   </dialog>
 }
 

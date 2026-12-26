@@ -109,6 +109,6 @@ export default function App() {
           error={setupError()} settings={settings} join={join} />
       </>}
     </div>
-    {settingsOpen && <SettingsModal settings={settings} inCall={Boolean(call)} teamId={call ? view.teamCode : undefined} onChange={updateSettings} onClose={closeSettings} />}
+    <SettingsModal open={settingsOpen} settings={settings} inCall={Boolean(call)} teamId={call ? view.teamCode : undefined} onChange={updateSettings} onClose={closeSettings} />
   </div>
 }

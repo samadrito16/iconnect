@@ -9,10 +9,12 @@ export function VideoFeed({ track, label, mirror = false, ref, onPlaying }: {
   const localRef = useRef<HTMLVideoElement>(null)
   const videoRef = ref ?? localRef
   const [blocked, setBlocked] = useState(false)
+  const [playing, setPlaying] = useState(false)
   useEffect(() => {
     const element = videoRef.current
     if (!element) return
     let active = true
+    setPlaying(false)
     element.srcObject = new MediaStream([track])
     void element.play().then(() => { if (active) setBlocked(false) }).catch(() => { if (active) setBlocked(true) })
     return () => {
@@ -21,7 +23,9 @@ export function VideoFeed({ track, label, mirror = false, ref, onPlaying }: {
     }
   }, [track, videoRef])
   return <>
-    <video ref={videoRef} aria-label={label} className={mirror ? 'mirror' : undefined} autoPlay muted playsInline onPlaying={onPlaying} />
+    <video ref={videoRef} aria-label={label} className={mirror ? 'mirror' : undefined}
+      data-playing={playing ? 'true' : 'false'} autoPlay muted playsInline
+      onPlaying={() => { setPlaying(true); onPlaying?.() }} />
     {blocked && <button className="play-media" onClick={() => void videoRef.current?.play().then(() => setBlocked(false)).catch(() => {})}>Play video</button>}
   </>
 }
@@ -75,21 +79,25 @@ export function Avatar({ name, speaking = false }: { name: string; speaking?: bo
 }
 
 export function CameraTile({
-  name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext, tileColor = 'sky',
+  name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext, tileColor = 'sky', viewTransitionName,
 }: {
   name: string; track?: MediaStreamTrack; audio?: MediaStreamTrack; camera: boolean; mic: boolean
   local?: boolean; status?: string; retry?: () => void
   pinned?: boolean; onPin?: () => void
   getAudioContext: () => AudioContext
   tileColor?: TileColor
+  viewTransitionName?: string
 }) {
   const speaking = useSpeaking(mic ? audio : undefined, getAudioContext)
   const PinIcon = pinned ? PinOff : Pin
   const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${name}`
   return <article className={`camera-tile${pinned ? ' pinned' : ''}${track ? '' : ' tile-card-off'}`}
-    data-tile-color={track ? undefined : tileColor} aria-label={name}>
+    data-tile-color={track ? undefined : tileColor}
+    style={viewTransitionName ? { viewTransitionName } : undefined}
+    aria-label={name}>
     <div className={`tile-frame${track ? '' : ' tile-off'}`}>
-      {track ? <VideoFeed track={track} label={`${name} camera`} mirror={local} /> : <Avatar name={name} speaking={speaking} />}
+      <Avatar name={name} speaking={speaking} />
+      {track && <VideoFeed track={track} label={`${name} camera`} mirror={local} />}
       {audio && !local && <RemoteAudio track={audio} label={`${name} audio`} />}
       {status && status !== 'Connected' && <div className="tile-status">
         {status === 'Unavailable' && retry ?

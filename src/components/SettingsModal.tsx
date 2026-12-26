@@ -89,7 +89,8 @@ function ToggleRow({ label, checked, onChange }: {
   </button>
 }
 
-export function SettingsModal({ settings, inCall = false, teamId, onChange, onClose }: {
+export function SettingsModal({ open = true, settings, inCall = false, teamId, onChange, onClose }: {
+  open?: boolean
   settings: CallSettings
   inCall?: boolean
   teamId?: string
@@ -101,6 +102,7 @@ export function SettingsModal({ settings, inCall = false, teamId, onChange, onCl
   const [copiedTeamId, setCopiedTeamId] = useState(false)
 
   useEffect(() => {
+    if (!open) return
     closeButton.current?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -110,13 +112,13 @@ export function SettingsModal({ settings, inCall = false, teamId, onChange, onCl
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [open, onClose])
 
   const set = <K extends keyof CallSettings>(key: K, value: CallSettings[K]) => {
     onChange({ ...settings, [key]: value })
   }
 
-  return <div className="settings-backdrop" onMouseDown={event => {
+  return <div className="settings-backdrop" data-open={open} hidden={!open} onMouseDown={event => {
     if (event.target === event.currentTarget) onClose()
   }}>
     <section className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
