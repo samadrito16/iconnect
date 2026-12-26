@@ -1,6 +1,9 @@
-import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, SendHorizontal, X } from 'lucide-react'
-import { formatChatTime, linkifyText, MAX_CHAT_LENGTH, type ChatMessage } from '../call/chat'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowDown, Download, FileText, SendHorizontal, X } from 'lucide-react'
+import {
+  formatChatTime, formatFileSize, linkifyText, MAX_CHAT_LENGTH, mediaKindForMime,
+  type ChatAttachment, type ChatMessage,
+} from '../call/chat'
 import type { TileColor } from '../media/tileColors'
 import { CallIcon } from './CallIcon'
 
@@ -23,6 +26,20 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
   const lastLocalId = useRef<string | undefined>(undefined)
   const [newMessages, setNewMessages] = useState(false)
   const [draft, setDraft] = useState('')
+  const [lightbox, setLightbox] = useState<ChatAttachment | null>(null)
+
+  useEffect(() => {
+    if (!lightbox) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setLightbox(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [lightbox])
 
   useLayoutEffect(() => {
     const panel = dialog.current!
@@ -123,7 +140,8 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
         }}>
         {messages.length === 0 && <p className="chat-empty">No messages yet.</p>}
         {messages.map(message => <ChatBubble key={messageKey(message)}
-          message={message} color={message.senderColor ?? (message.local ? localColor : undefined) ?? 'sky'} />)}
+          message={message} color={message.senderColor ?? (message.local ? localColor : undefined) ?? 'sky'}
+          onPreviewImage={setLightbox} />)}
       </div>
       {newMessages && <button type="button" className="button primary chat-new" onClick={scrollToLatest}>
         <ArrowDown size={15} aria-hidden="true" /> New messages
@@ -143,19 +161,69 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
       </button>
       {draft.length > 850 && <span className="chat-counter">{draft.length}/{MAX_CHAT_LENGTH}</span>}
     </form>
+    {lightbox && <div className="media-lightbox" role="dialog" aria-modal="true" aria-label={lightbox.name}
+      onClick={event => { if (event.target === event.currentTarget) setLightbox(null) }}>
+      <div className="media-lightbox-bar">
+        <span className="media-lightbox-title">{lightbox.name}</span>
+        <div className="media-lightbox-actions">
+          <a className="button secondary media-lightbox-btn" href={lightbox.url} download={lightbox.name}>
+            <Download size={15} aria-hidden="true" /> Download
+          </a>
+          <button type="button" className="button header-icon media-lightbox-close" aria-label="Close preview"
+            onClick={() => setLightbox(null)}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <img className="media-lightbox-img" src={lightbox.url} alt={lightbox.name} />
+    </div>}
   </dialog>
 }
 
-const ChatBubble = memo(function ChatBubble({ message, color }: { message: ChatMessage; color: TileColor }) {
+const ChatBubble = memo(function ChatBubble({ message, color, onPreviewImage }: {
+  message: ChatMessage; color: TileColor; onPreviewImage: (attachment: ChatAttachment) => void
+}) {
+  const { attachment, preview } = message
+  const [brokenPreviewImage, setBrokenPreviewImage] = useState(false)
+  const kind = attachment ? mediaKindForMime(attachment.mime, attachment.name) : undefined
+
   return <div className={`chat-row ${message.local ? 'chat-row-local' : 'chat-row-remote'}`}>
     <div className="chat-bubble" data-tile-color={color}>
       <p className="chat-sender">{message.senderName}</p>
-      <p className="chat-body">
+      {attachment && <div className="chat-attachment">
+        {kind === 'image' && <button type="button" className="chat-media-image-btn"
+          aria-label={`Preview ${attachment.name}`} onClick={() => onPreviewImage(attachment)}>
+          <img className="chat-media-image" src={attachment.url} alt={attachment.name} />
+        </button>}
+        {kind === 'video' && <video className="chat-media-video" controls playsInline preload="metadata" src={attachment.url} />}
+        {kind === 'audio' && <audio className="chat-media-audio" controls preload="metadata" src={attachment.url} />}
+        <div className="chat-file-bar">
+          {kind === 'file' && <FileText size={16} className="chat-file-icon" aria-hidden="true" />}
+          <span className="chat-file-name" title={attachment.name}>{attachment.name}</span>
+          <span className="chat-file-size">{formatFileSize(attachment.size)}</span>
+          <a className="chat-file-download" href={attachment.url} download={attachment.name}
+            aria-label={`Download ${attachment.name}`} title={`Download ${attachment.name}`}>
+            <Download size={14} aria-hidden="true" />
+          </a>
+        </div>
+      </div>}
+      {message.text ? <p className="chat-body">
         <span className="chat-text">{linkifyText(message.text).map((segment, index) => segment.type === 'link'
           ? <a key={index} href={segment.href} target="_blank" rel="noopener noreferrer">{segment.value}</a>
           : segment.value)}</span>
         <time className="chat-time" dateTime={new Date(message.sentAt).toISOString()}>{formatChatTime(message.sentAt)}</time>
-      </p>
+      </p> : <div className="chat-attachment-time">
+        <time className="chat-time" dateTime={new Date(message.sentAt).toISOString()}>{formatChatTime(message.sentAt)}</time>
+      </div>}
+      {preview && <a className="chat-link-preview" href={preview.url} target="_blank" rel="noopener noreferrer">
+        {preview.image && !brokenPreviewImage && <img className="chat-link-preview-img" src={preview.image} alt=""
+          referrerPolicy="no-referrer" onError={() => setBrokenPreviewImage(true)} />}
+        <div className="chat-link-preview-body">
+          {preview.siteName && <span className="chat-link-preview-site">{preview.siteName}</span>}
+          {preview.title && <span className="chat-link-preview-title">{preview.title}</span>}
+          {preview.description && <span className="chat-link-preview-desc">{preview.description}</span>}
+        </div>
+      </a>}
     </div>
   </div>
 })

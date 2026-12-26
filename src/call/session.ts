@@ -5,7 +5,13 @@ import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
-import { decodeChatMessage, encodeChatMessage, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGES, type ChatMessage } from './chat'
+import { linkPreviewEndpoint } from '../config'
+import {
+  decodeChatMessage, decodeChatPreview, decodeFileChunk, decodeFileControl,
+  encodeChatMessage, encodeChatPreview, encodeFileChunk, encodeFileControl,
+  FILE_CHUNK_BYTES, firstLinkUrl, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGES, MAX_FILE_BYTES, MAX_FILES_PER_DROP,
+  sanitizeLinkPreview, type ChatLinkPreview, type ChatMessage, type FileStartMessage,
+} from './chat'
 
 export type CallView = {
   stage: 'Joining' | 'In call' | 'Reconnecting' | 'Disconnected'
@@ -30,6 +36,8 @@ export class CallSession {
   private room?: RoomConnection
   private peers = new Map<string, Peer>()
   private messageIds = new Set<string>()
+  private incomingFiles = new Map<string, { header: FileStartMessage; chunks: Uint8Array<ArrayBuffer>[]; receivedBytes: number }>()
+  private objectUrls: string[] = []
   private peerRebuilds = new Map<string, number>()
   private closed = false
   private reconnectTimer?: ReturnType<typeof setTimeout>
@@ -203,16 +211,137 @@ export class CallSession {
     this.appendChat(message)
     const payload = encodeChatMessage(message)
     for (const peer of this.peers.values()) peer.sendChat(payload)
+    const firstUrl = firstLinkUrl(trimmed)
+    if (firstUrl && linkPreviewEndpoint && this.room?.seat) {
+      void this.fetchAndAttachPreview(message.id, firstUrl, this.room)
+    }
     return true
   }
 
+  private async fetchAndAttachPreview(messageId: string, url: string, room: RoomConnection) {
+    if (this.closed || this.room !== room || !room.seat || !linkPreviewEndpoint) return
+    try {
+      const token = await room.getToken()
+      if (this.closed || this.room !== room) return
+      const response = await fetch(linkPreviewEndpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5_000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ room: this.roomId, seat: room.seat, url }),
+      })
+      if (!response.ok || this.closed || this.room !== room) return
+      const data = await response.json() as { preview?: unknown }
+      const preview = sanitizeLinkPreview(data.preview)
+      if (!preview) return
+      this.applyPreview(messageId, true, undefined, preview)
+      const encoded = encodeChatPreview({ kind: 'preview', id: messageId, preview })
+      for (const peer of this.peers.values()) peer.sendChat(encoded)
+    } catch {
+      // Link previews are best-effort; plain clickable links remain visible.
+    }
+  }
+
+  private applyPreview(id: string, local: boolean, senderUid: string | undefined, preview: ChatLinkPreview) {
+    let changed = false
+    const next = this.view.messages.map(message => {
+      if (message.id !== id || message.local !== local || (!local && message.senderUid !== senderUid)) return message
+      changed = true
+      return { ...message, preview }
+    })
+    if (changed) this.update({ messages: next })
+  }
+
   private receiveChat(fromUid: string, raw: string) {
+    const previewUpdate = decodeChatPreview(raw)
+    if (previewUpdate) {
+      this.applyPreview(previewUpdate.id, false, fromUid, previewUpdate.preview)
+      return
+    }
     const message = decodeChatMessage(raw)
     if (!message) return
     const { roster, uid } = this.view
     const member = Object.values(roster).find(member => member?.uid === fromUid)
     this.appendChat({ ...message, senderUid: fromUid, senderName: member?.name ?? 'Participant',
       senderColor: roomTileColors(roster, uid)[fromUid], local: false })
+  }
+
+  async sendFiles(files: File[]) {
+    if (this.closed || !files.length) return
+    const batch = files.slice(0, MAX_FILES_PER_DROP)
+    if (files.length > MAX_FILES_PER_DROP) {
+      this.update({ notice: `Sharing the first ${MAX_FILES_PER_DROP} files.` })
+    }
+    const { uid, roster } = this.view
+    const senderColor = Object.values(roster).some(member => member?.uid === uid)
+      ? roomTileColors(roster, uid)[uid] : undefined
+
+    for (const file of batch) {
+      if (this.closed) return
+      if (file.size > MAX_FILE_BYTES) {
+        this.update({ notice: `“${file.name}” exceeds the 10 MB limit.` })
+        continue
+      }
+      const id = crypto.randomUUID()
+      const sentAt = Date.now()
+      const mime = file.type || 'application/octet-stream'
+      const url = URL.createObjectURL(file)
+      this.objectUrls.push(url)
+      this.appendChat({
+        id, text: '', sentAt, senderUid: uid || 'local', senderName: this.name, senderColor, local: true,
+        attachment: { id, name: file.name, mime, size: file.size, url },
+      })
+      const buffer = new Uint8Array(await file.arrayBuffer())
+      if (this.closed) return
+      const startFrame = encodeFileControl({ kind: 'file-start', id, name: file.name, mime, size: file.size, sentAt })
+      const endFrame = encodeFileControl({ kind: 'file-end', id })
+      const peers = [...this.peers.values()]
+      await Promise.all(peers.map(async peer => {
+        if (!await peer.sendMedia(startFrame)) return
+        for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
+          if (this.closed) return
+          const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
+          if (!await peer.sendMedia(chunk)) return
+        }
+        await peer.sendMedia(endFrame)
+      }))
+    }
+  }
+
+  private receiveMedia(fromUid: string, data: string | ArrayBuffer) {
+    if (this.closed) return
+    if (typeof data === 'string') {
+      const control = decodeFileControl(data)
+      if (!control) return
+      const key = `${fromUid}:${control.id}`
+      if (control.kind === 'file-start') {
+        this.incomingFiles.set(key, { header: control, chunks: [], receivedBytes: 0 })
+        return
+      }
+      const entry = this.incomingFiles.get(key)
+      this.incomingFiles.delete(key)
+      if (!entry) return
+      const blob = new Blob(entry.chunks, { type: entry.header.mime })
+      const url = URL.createObjectURL(blob)
+      this.objectUrls.push(url)
+      const { roster, uid } = this.view
+      const member = Object.values(roster).find(member => member?.uid === fromUid)
+      this.appendChat({
+        id: entry.header.id, text: '', sentAt: entry.header.sentAt,
+        senderUid: fromUid, senderName: member?.name ?? 'Participant',
+        senderColor: roomTileColors(roster, uid)[fromUid], local: false,
+        attachment: { id: entry.header.id, name: entry.header.name, mime: entry.header.mime, size: entry.header.size, url },
+      })
+      return
+    }
+    const chunk = decodeFileChunk(data)
+    if (!chunk) return
+    const entry = this.incomingFiles.get(`${fromUid}:${chunk.id}`)
+    if (!entry || entry.receivedBytes + chunk.data.byteLength > MAX_FILE_BYTES) return
+    entry.receivedBytes += chunk.data.byteLength
+    entry.chunks.push(new Uint8Array(chunk.data))
   }
 
   private appendChat(message: ChatMessage) {
@@ -311,6 +440,8 @@ export class CallSession {
     if (this.closed) return
     this.closed = true
     this.messageIds.clear()
+    this.incomingFiles.clear()
+    this.objectUrls.splice(0).forEach(url => URL.revokeObjectURL(url))
     this.view = { ...this.view, messages: [], receivedChatCount: 0 }
     window.removeEventListener('online', this.online)
     clearTimeout(this.reconnectTimer)
@@ -365,6 +496,8 @@ export class CallSession {
       this.createPeer(uid, room, this.peers.size + 1)
     }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)), raw => {
       if (this.peers.get(uid) === peer) this.receiveChat(uid, raw)
+    }, data => {
+      if (this.peers.get(uid) === peer) this.receiveMedia(uid, data)
     })
     this.peers.set(uid, peer)
     peer.setViewerCount(viewerCount)

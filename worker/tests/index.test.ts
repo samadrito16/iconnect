@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { handle, type Env } from '../src/index'
+import { extractLinkPreview, isPublicHttpUrl } from '../src/linkPreview'
 
 const origin = 'https://call.example'
 const allow = { limit: async () => ({ success: true }) }
@@ -25,6 +26,9 @@ function stubs() {
     issueStaticCredentials: vi.fn(() => ({
       iceServers: [{ urls: ['turn:free.expressturn.com:3478?transport=udp'], username: 'u', credential: 'p' }],
       expiresAt: Date.now() + 60_000,
+    })),
+    fetchLinkPreview: vi.fn(async (url: string) => ({
+      url, title: 'Example Page', description: 'A page description', siteName: 'example.com', image: 'https://example.com/og.png',
     })),
   }
 }
@@ -66,4 +70,48 @@ it('issues expiring credentials with no caching and handles provider failure', a
   const staticResult = await handle(request(), staticEnv, deps)
   expect(staticResult.status).toBe(200)
   expect(deps.issueStaticCredentials).toHaveBeenCalledWith('free.expressturn.com:3478', 'u', 'p')
+})
+
+it('serves /link-preview for authenticated room members and blocks private/non-HTTP URLs', async () => {
+  const deps = stubs()
+  const previewReq = (url: string) => new Request('https://worker.example/link-preview', {
+    method: 'POST',
+    headers: { Origin: origin, Authorization: `Bearer ${'a'.repeat(40)}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room: 'a'.repeat(32), seat: '1', url }),
+  })
+  const ok = await handle(previewReq('https://example.com/article'), env, deps)
+  expect(ok.status).toBe(200)
+  expect(await ok.json()).toEqual({
+    preview: {
+      url: 'https://example.com/article',
+      title: 'Example Page',
+      description: 'A page description',
+      siteName: 'example.com',
+      image: 'https://example.com/og.png',
+    },
+  })
+  expect((await handle(previewReq('http://127.0.0.1:8080/secret'), env, deps)).status).toBe(400)
+  expect((await handle(previewReq('http://localhost/admin'), env, deps)).status).toBe(400)
+  expect((await handle(previewReq('javascript:alert(1)'), env, deps)).status).toBe(400)
+  expect(isPublicHttpUrl('http://192.168.1.1')).toBeUndefined()
+  expect(isPublicHttpUrl('https://example.com/path')?.href).toBe('https://example.com/path')
+})
+
+it('extracts Open Graph and fallback HTML metadata safely', () => {
+  const html = `
+    <html><head>
+      <title>Fallback &amp; Title</title>
+      <meta property="og:title" content="OG &quot;Title&quot;">
+      <meta name="description" content="Fallback desc">
+      <meta property="og:image" content="/assets/thumb.jpg">
+      <meta property="og:site_name" content="Example">
+    </head></html>
+  `
+  expect(extractLinkPreview(html, 'https://example.com/post/1')).toEqual({
+    url: 'https://example.com/post/1',
+    title: 'OG "Title"',
+    description: 'Fallback desc',
+    siteName: 'Example',
+    image: 'https://example.com/assets/thumb.jpg',
+  })
 })

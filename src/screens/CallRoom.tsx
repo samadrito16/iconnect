@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
-import { Check, ChevronDown, MailOpen, Users } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
+import { Check, ChevronDown, MailOpen, Upload, Users } from 'lucide-react'
 import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
 import { ChatPanel } from '../components/ChatPanel'
@@ -20,6 +20,8 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const [statsOpen, setStatsOpen] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
   const [readChatCount, setReadChatCount] = useState(0)
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const dragDepth = useRef(0)
   const chatButton = useRef<HTMLButtonElement>(null)
   const [pinnedUid, setPinnedUid] = useState<string | null>(null)
   const startedAt = useRef<number | null>(null)
@@ -87,6 +89,42 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
     }
   }
 
+  function hasDraggedFiles(event: DragEvent) {
+    return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  }
+
+  function onDragEnter(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepth.current += 1
+    setDraggingFiles(true)
+  }
+
+  function onDragOver(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+
+  function onDragLeave(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDraggingFiles(false)
+  }
+
+  function onDrop(event: DragEvent) {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepth.current = 0
+    setDraggingFiles(false)
+    const files = Array.from(event.dataTransfer.files)
+    if (!files.length) return
+    setReadChatCount(receivedChatCount)
+    setChatOpen(true)
+    void session.sendFiles(files)
+  }
+
   return <>
     <header className="site-header call-header">
       <div className="call-heading">
@@ -111,7 +149,14 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         {settingsButton}
       </div>
     </header>
-    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}`}>
+    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}${draggingFiles ? ' call-dragging' : ''}`}
+      onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+      {draggingFiles && <div className="call-drop-overlay" aria-hidden="true">
+        <div className="call-drop-card">
+          <Upload size={28} aria-hidden="true" />
+          <span>Drop to share</span>
+        </div>
+      </div>}
       <div className="call-main">
         {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
           {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}

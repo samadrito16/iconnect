@@ -1,5 +1,6 @@
 import { seats, validRoom, type Seat } from '../../src/room'
 import { issueCredentials, issueStaticCredentials, TurnixError } from './credentials'
+import { fetchLinkPreview, isPublicHttpUrl } from './linkPreview'
 import { checkSeat, verifyUser } from './membership'
 
 interface Limit { limit(value: { key: string }): Promise<{ success: boolean }> }
@@ -15,7 +16,7 @@ export interface Env {
   MEMBER_LIMIT: Limit
 }
 
-const dependencies = { verifyUser, checkSeat, issueCredentials, issueStaticCredentials }
+const dependencies = { verifyUser, checkSeat, issueCredentials, issueStaticCredentials, fetchLinkPreview }
 
 export async function handle(request: Request, env: Env, deps = dependencies) {
   const headers = new Headers({
@@ -27,7 +28,8 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   const origin = request.headers.get('Origin')
   if (!env.APP_ORIGIN || (origin !== env.APP_ORIGIN && origin !== 'iconnect-app://local')) return reply(403, { error: 'Origin denied' })
   headers.set('Access-Control-Allow-Origin', origin)
-  if (new URL(request.url).pathname !== '/turn-credentials') return reply(404, { error: 'Unknown endpoint' })
+  const { pathname } = new URL(request.url)
+  if (pathname !== '/turn-credentials' && pathname !== '/link-preview') return reply(404, { error: 'Unknown endpoint' })
   if (request.method === 'OPTIONS') {
     headers.set('Access-Control-Allow-Methods', 'POST')
     headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
@@ -35,7 +37,7 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   }
   if (request.method !== 'POST') return reply(405, { error: 'Use POST' })
   const hasStaticTurn = Boolean(env.TURN_URL && env.TURN_USERNAME && env.TURN_CREDENTIAL)
-  if (!hasStaticTurn && !env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
+  if (pathname === '/turn-credentials' && !hasStaticTurn && !env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
 
   const source = request.headers.get('CF-Connecting-IP') ?? 'unknown'
   const token = request.headers.get('Authorization')?.match(/^Bearer ([\w.-]{20,4096})$/)?.[1]
@@ -44,9 +46,10 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   if (!sourceResult.success) return reply(429, { error: 'Too many requests' })
   const reader = request.body?.getReader()
   if (!reader) return reply(400, { error: 'Room and seat required' })
-  let input: { room?: unknown; seat?: unknown }
+  const maxBody = pathname === '/link-preview' ? 4096 : 512
+  let input: { room?: unknown; seat?: unknown; url?: unknown }
   try {
-    const buffer = new Uint8Array(512)
+    const buffer = new Uint8Array(maxBody)
     let length = 0
     while (true) {
       const chunk = await reader.read()
@@ -81,6 +84,15 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   } catch (error) {
     const detail = error instanceof Error && /^database-(url|fetch|http-\d{3})$/.test(error.message) ? error.message : 'unknown'
     return reply(502, { error: 'Room verification unavailable', detail })
+  }
+  if (pathname === '/link-preview') {
+    if (typeof input.url !== 'string' || !isPublicHttpUrl(input.url)) return reply(400, { error: 'Valid public HTTP(S) URL required' })
+    try {
+      const preview = await deps.fetchLinkPreview(input.url)
+      return reply(200, { preview: preview ?? null })
+    } catch {
+      return reply(200, { preview: null })
+    }
   }
   try {
     const credentials = hasStaticTurn

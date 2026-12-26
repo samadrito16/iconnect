@@ -28,6 +28,7 @@ export const stun: RTCIceServer[] = emulator ? [] : [
 ]
 
 export const turnEndpoint: string | undefined = emulator ? undefined : desktop?.turnEndpoint || env.VITE_TURN_ENDPOINT
+export const linkPreviewEndpoint: string | undefined = turnEndpoint ? new URL('/link-preview', turnEndpoint).href : undefined
 
 export function setupError() {
   if (!firebaseConfig.apiKey || !firebaseConfig.projectId || !firebaseConfig.databaseURL) {

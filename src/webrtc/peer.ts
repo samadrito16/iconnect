@@ -1,5 +1,5 @@
 import { stun } from '../config'
-import { CHAT_CHANNEL_LABEL } from '../call/chat'
+import { CHAT_CHANNEL_LABEL, MEDIA_CHANNEL_LABEL } from '../call/chat'
 import { newRoom } from '../room'
 import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../firebase/signals'
 import type { RoomConnection } from '../firebase/room'
@@ -20,6 +20,7 @@ export class Peer {
   private pc: RTCPeerConnection
   private channel: ReturnType<typeof pairSignals>
   private chatChannel?: RTCDataChannel
+  private mediaChannel?: RTCDataChannel
   private unsubscribe: () => void
   private polite: boolean
   private closed = false
@@ -57,6 +58,7 @@ export class Peer {
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
     private replaceStalled?: () => void, private initialRetryDelay = 5_000,
     private onChat?: (raw: string) => void,
+    private onMedia?: (data: string | ArrayBuffer) => void,
   ) {
     this.screenRate = initialScreenRate(settings)
     const initialIce = stun
@@ -69,6 +71,7 @@ export class Peer {
     this.polite = local.localeCompare(remote, 'en') > 0
     this.pc.ondatachannel = ({ channel }) => {
       if (channel.label === CHAT_CHANNEL_LABEL) this.attachChat(channel)
+      else if (channel.label === MEDIA_CHANNEL_LABEL) this.attachMedia(channel)
     }
     this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.connectionError())
     this.pc.onnegotiationneeded = () => this.queue(async () => {
@@ -158,6 +161,7 @@ export class Peer {
       if (this.polite) return
       this.pc.createDataChannel('connection')
       this.attachChat(this.pc.createDataChannel(CHAT_CHANNEL_LABEL, { ordered: true }))
+      this.attachMedia(this.pc.createDataChannel(MEDIA_CHANNEL_LABEL, { ordered: true }))
     })
   }
 
@@ -182,6 +186,46 @@ export class Peer {
     }
     channel.onclose = () => {
       if (this.chatChannel === channel) this.chatChannel = undefined
+    }
+  }
+
+  async sendMedia(data: string | ArrayBuffer): Promise<boolean> {
+    const channel = this.mediaChannel
+    if (this.closed || !channel || channel.readyState !== 'open') return false
+    if (channel.bufferedAmount > 1024 * 1024) {
+      await new Promise<void>(resolve => {
+        const done = () => {
+          channel.removeEventListener('bufferedamountlow', done)
+          channel.removeEventListener('close', done)
+          resolve()
+        }
+        channel.addEventListener('bufferedamountlow', done, { once: true })
+        channel.addEventListener('close', done, { once: true })
+      })
+      if (this.closed || this.mediaChannel !== channel || channel.readyState !== 'open') return false
+    }
+    try {
+      channel.send(data as string)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private attachMedia(channel: RTCDataChannel) {
+    if (this.closed || this.mediaChannel) {
+      channel.close()
+      return
+    }
+    this.mediaChannel = channel
+    channel.binaryType = 'arraybuffer'
+    channel.bufferedAmountLowThreshold = 256 * 1024
+    channel.onmessage = ({ data }) => {
+      if (this.mediaChannel !== channel) return
+      if (typeof data === 'string' || data instanceof ArrayBuffer) this.onMedia?.(data)
+    }
+    channel.onclose = () => {
+      if (this.mediaChannel === channel) this.mediaChannel = undefined
     }
   }
 
@@ -284,6 +328,7 @@ export class Peer {
     clearInterval(this.renew)
     this.relay.close()
     this.chatChannel = undefined
+    this.mediaChannel = undefined
     this.pc.close()
   }
 

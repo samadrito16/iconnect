@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { decodeChatMessage, encodeChatMessage, formatChatTime, linkifyText, MAX_CHAT_LENGTH } from '../../src/call/chat'
+import {
+  decodeChatMessage, decodeChatPreview, decodeFileChunk, decodeFileControl,
+  encodeChatMessage, encodeChatPreview, encodeFileChunk, encodeFileControl,
+  firstLinkUrl, formatChatTime, formatFileSize, linkifyText, MAX_CHAT_LENGTH, MAX_FILE_BYTES, mediaKindForMime,
+} from '../../src/call/chat'
 
 const message = { id: 'msg-1', text: 'Hello\neveryone', sentAt: 1_700_000_000_000 }
 
@@ -46,5 +50,50 @@ describe('chat links', () => {
   it('leaves unsafe schemes, HTML and malformed URLs as plain text', () => {
     const value = '<img onerror=alert(1)> javascript:alert(1) javascript:https://example.com https://[invalid ftp://example.com'
     expect(linkifyText(value)).toEqual([{ type: 'text', value }])
+  })
+})
+
+describe('chat media & file framing', () => {
+  it('validates file-start and file-end control messages and enforces the 10 MB cap', () => {
+    const start = { kind: 'file-start' as const, id: 'file-1', name: 'demo.png', mime: 'image/png', size: 2048, sentAt: 1_700_000_000_000 }
+    expect(decodeFileControl(encodeFileControl(start))).toEqual(start)
+    expect(decodeFileControl(encodeFileControl({ kind: 'file-end', id: 'file-1' }))).toEqual({ kind: 'file-end', id: 'file-1' })
+    expect(decodeFileControl(encodeFileControl({ ...start, size: MAX_FILE_BYTES + 1 }))).toBeUndefined()
+    expect(decodeFileControl(encodeFileControl({ ...start, name: '' }))).toBeUndefined()
+  })
+
+  it('round-trips binary file chunks with id framing', () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 255])
+    const decoded = decodeFileChunk(encodeFileChunk('file-42', payload))
+    expect(decoded?.id).toBe('file-42')
+    expect(Array.from(decoded!.data)).toEqual([1, 2, 3, 4, 255])
+    expect(decodeFileChunk(new ArrayBuffer(1))).toBeUndefined()
+  })
+
+  it('detects media kinds by mime type or extension and formats sizes', () => {
+    expect(mediaKindForMime('image/webp', 'a.bin')).toBe('image')
+    expect(mediaKindForMime('video/mp4', 'a.bin')).toBe('video')
+    expect(mediaKindForMime('audio/mpeg', 'a.bin')).toBe('audio')
+    expect(mediaKindForMime('application/octet-stream', 'photo.PNG')).toBe('image')
+    expect(mediaKindForMime('application/pdf', 'doc.pdf')).toBe('file')
+    expect(formatFileSize(512)).toBe('512 B')
+    expect(formatFileSize(1536)).toBe('1.5 KB')
+    expect(formatFileSize(2 * 1024 * 1024)).toBe('2.0 MB')
+  })
+
+  it('extracts the first link URL and validates chat link preview updates', () => {
+    expect(firstLinkUrl('Check https://example.com/one and https://example.org/two')).toBe('https://example.com/one')
+    expect(firstLinkUrl('No links here')).toBeUndefined()
+    const update = {
+      kind: 'preview' as const,
+      id: 'msg-1',
+      preview: { url: 'https://example.com/one', title: 'One', description: 'Desc', siteName: 'example.com', image: 'https://example.com/img.png' },
+    }
+    expect(decodeChatPreview(encodeChatPreview(update))).toEqual(update)
+    expect(decodeChatPreview(encodeChatPreview({
+      kind: 'preview',
+      id: 'msg-1',
+      preview: { url: 'javascript:alert(1)', title: 'Bad' },
+    }))).toBeUndefined()
   })
 })
