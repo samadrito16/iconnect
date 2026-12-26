@@ -55,10 +55,10 @@ it('issues Cloudflare TURN credentials with TLS port 443 and a bounded expiry', 
   const start = Date.now()
   const result = await issueCloudflareCredentials('key', 'token')
   expect(result.iceServers[1].urls).toEqual(['turns:turn.cloudflare.com:443?transport=tcp'])
-  expect(result.expiresAt - start).toBeGreaterThanOrEqual(3_600_000)
+  expect(result.expiresAt - start).toBeGreaterThanOrEqual(14_400_000)
   expect(fetch).toHaveBeenCalledWith(
     'https://rtc.live.cloudflare.com/v1/turn/keys/key/credentials/generate-ice-servers',
-    expect.objectContaining({ redirect: 'manual', body: JSON.stringify({ ttl: 3600, customIdentifier: 'iconnect' }) }),
+    expect.objectContaining({ redirect: 'manual', body: JSON.stringify({ ttl: 14_400, customIdentifier: 'iconnect' }) }),
   )
 })
 

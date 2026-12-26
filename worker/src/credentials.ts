@@ -1,4 +1,4 @@
-const ttlSeconds = 3600
+const ttlSeconds = 14_400
 const udpTurn = /^turn:[^?#\s]+(?:\?transport=udp)?$/i
 const tlsTurn = /^turns:(?:\[[^\]\s]+\]|[^:[\]?#/\s]+)(?::(?:443|5349))?(?:\?transport=tcp)?$/i
 
@@ -6,14 +6,8 @@ function orderedTurnUrls(urls: string[]) {
   return [...urls.filter(url => udpTurn.test(url)), ...urls.filter(url => tlsTurn.test(url))]
 }
 
-export class TurnixError extends Error {
-  constructor(public readonly status: number) {
-    super(status === 429 ? 'TURN usage limit reached' : 'Turnix is unavailable')
-  }
-}
-
 export class CloudflareTurnError extends Error {
-  constructor(readonly stage: 'fetch' | 'http' | 'response', readonly status?: number) {
+  constructor(readonly stage: 'fetch' | 'http' | 'response' | 'static', readonly status?: number) {
     super('Cloudflare TURN is unavailable')
   }
 }
@@ -27,36 +21,11 @@ export function expandTurnUrls(rawUrl: string) {
 
 export function issueStaticCredentials(rawUrl: string, username: string, credential: string) {
   const urls = expandTurnUrls(rawUrl)
-  if (!urls.length || !username || !credential) throw new TurnixError(502)
+  if (!urls.length || !username || !credential) throw new CloudflareTurnError('static')
   return {
     iceServers: [{ urls, username, credential }] as RTCIceServer[],
     expiresAt: Date.now() + ttlSeconds * 1000,
   }
-}
-
-export async function issueCredentials(token: string, context: { source: string; room: string; uid: string }) {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  }
-  if (context.source !== 'unknown' && /^[0-9a-fA-F:.]+$/.test(context.source)) {
-    headers['X-TURN-CLIENT-IP'] = context.source
-  }
-  const response = await fetch('https://turnix.io/api/v1/credentials/ice', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      ttl: ttlSeconds,
-      room: context.room,
-      ...(/^[A-Za-z0-9_-]{1,64}$/.test(context.uid) ? { initiator_client: context.uid } : {}),
-    }),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(6000),
-  })
-  if (!response.ok) throw new TurnixError(response.status)
-  const body = await response.json() as { iceServers?: RTCIceServer[]; expiresAt?: string }
-  const expiresAt = Date.parse(body.expiresAt ?? '')
-  return sanitizeCredentials(body.iceServers, expiresAt)
 }
 
 export async function issueCloudflareCredentials(keyId: string, token: string) {
@@ -72,13 +41,16 @@ export async function issueCloudflareCredentials(keyId: string, token: string) {
   try {
     const body = await response.json() as { iceServers?: RTCIceServer[] }
     return sanitizeCredentials(body.iceServers, expiresAt)
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudflareTurnError) throw error
     throw new CloudflareTurnError('response')
   }
 }
 
 function sanitizeCredentials(servers: RTCIceServer[] | undefined, expiresAt: number) {
-  if (!Array.isArray(servers) || !Number.isFinite(expiresAt) || expiresAt <= Date.now() + 60_000) throw new TurnixError(502)
+  if (!Array.isArray(servers) || !Number.isFinite(expiresAt) || expiresAt <= Date.now() + 60_000) {
+    throw new CloudflareTurnError('response')
+  }
   const iceServers: RTCIceServer[] = []
   let hasTurn = false
   for (const server of servers) {
@@ -93,6 +65,6 @@ function sanitizeCredentials(servers: RTCIceServer[] | undefined, expiresAt: num
     hasTurn ||= turn
     iceServers.push(turn ? { urls, username: server.username, credential: server.credential } : { urls })
   }
-  if (!hasTurn) throw new TurnixError(502)
+  if (!hasTurn) throw new CloudflareTurnError('response')
   return { iceServers, expiresAt }
 }

@@ -1,5 +1,5 @@
 import { seats, validRoom, type Seat } from '../../src/room'
-import { CloudflareTurnError, issueCloudflareCredentials, issueCredentials, issueStaticCredentials, TurnixError } from './credentials'
+import { CloudflareTurnError, issueCloudflareCredentials, issueStaticCredentials } from './credentials'
 import { fetchLinkPreview, isPublicHttpUrl } from './linkPreview'
 import { checkSeat, readMediaRoom, verifyUser } from './membership'
 import { parseSfuRequest, type RoomNamespace } from './sfu'
@@ -15,7 +15,6 @@ export interface Env {
   TURN_URL?: string
   TURN_USERNAME?: string
   TURN_CREDENTIAL?: string
-  TURNIX_API_TOKEN?: string
   TURN_KEY_ID?: string
   TURN_KEY_API_TOKEN?: string
   SFU_APP_ID?: string
@@ -27,7 +26,7 @@ export interface Env {
   MEMBER_LIMIT: Limit
 }
 
-const dependencies = { verifyUser, checkSeat, readMediaRoom, issueCredentials, issueStaticCredentials, fetchLinkPreview }
+const dependencies = { verifyUser, checkSeat, readMediaRoom, issueCloudflareCredentials, issueStaticCredentials, fetchLinkPreview }
 
 export async function handle(request: Request, env: Env, deps = dependencies) {
   const headers = new Headers({
@@ -128,20 +127,16 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   try {
     if (env.TURN_KEY_ID || env.TURN_KEY_API_TOKEN) {
       if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return reply(503, { error: 'Cloudflare TURN is not configured' })
-      return reply(200, await issueCloudflareCredentials(env.TURN_KEY_ID, env.TURN_KEY_API_TOKEN))
+      return reply(200, await deps.issueCloudflareCredentials(env.TURN_KEY_ID, env.TURN_KEY_API_TOKEN))
     }
-    if (!hasStaticTurn && !env.TURNIX_API_TOKEN) return reply(503, { error: 'TURN disabled' })
-    const credentials = hasStaticTurn
-      ? deps.issueStaticCredentials(env.TURN_URL!, env.TURN_USERNAME!, env.TURN_CREDENTIAL!)
-      : await deps.issueCredentials(env.TURNIX_API_TOKEN!, { source, room: input.room, uid })
-    return reply(200, credentials)
+    if (!hasStaticTurn) return reply(503, { error: 'TURN disabled' })
+    return reply(200, deps.issueStaticCredentials(env.TURN_URL!, env.TURN_USERNAME!, env.TURN_CREDENTIAL!))
   } catch (error) {
     if (error instanceof CloudflareTurnError) {
       if (error.status === 429) return reply(503, { error: 'TURN usage limit reached' })
       const detail = error.status ? `cloudflare-${error.stage}-${error.status}` : `cloudflare-${error.stage}`
       return reply(502, { error: 'TURN temporarily unavailable', detail })
     }
-    if (error instanceof TurnixError && error.status === 429) return reply(503, { error: 'TURN usage limit reached' })
     return reply(502, { error: 'TURN temporarily unavailable' })
   }
 }
