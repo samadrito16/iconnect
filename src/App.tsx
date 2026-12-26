@@ -92,7 +92,7 @@ export default function App() {
   </button>
 
   return <div className="app-backdrop">
-    <div className={`app-window${call ? ' in-call' : ''}`}>
+    <div className={call ? 'in-call' : 'app-window'}>
       {call ? <CallRoom {...call} view={view} settings={settings} settingsButton={settingsButton} leave={leave} /> : <>
         <header className="site-header">
           <div className="brand">

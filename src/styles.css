@@ -460,7 +460,7 @@ input:not([type="checkbox"]):focus, .choice-trigger:focus-visible {
 }
 .invalid-room { margin: 16px 24px 0; }
 
-.app-window.in-call {
+.in-call {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -482,7 +482,7 @@ input:not([type="checkbox"]):focus, .choice-trigger:focus-visible {
 .call-main > :not(.call-stage) { flex: none; }
 .app-backdrop:has(.in-call) { height: 100vh; height: 100dvh; min-height: 320px; padding: 8px; }
 body:has(.in-call) { min-height: 0; }
-.app-window.in-call:has(.screen-share) { width: 100%; }
+.in-call:has(.screen-share) { width: 100%; }
 .in-call > .call-header { flex: none; min-height: 46px; padding: 4px 14px; }
 .in-call .call-header-actions .button { min-height: 34px; padding-block: 5px; }
 .call-header { flex-wrap: wrap; gap: 6px 12px; border-bottom: 1px solid var(--line); }
