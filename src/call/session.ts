@@ -10,6 +10,7 @@ import { decodeChatMessage, encodeChatMessage, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGE
 export type CallView = {
   stage: 'Joining' | 'In call' | 'Reconnecting' | 'Disconnected'
   uid: string
+  teamCode?: string
   roster: Roster
   presenter: Presenter | null
   peers: Record<string, PeerView>
@@ -152,7 +153,12 @@ export class CallSession {
         if (this.room === joiningRoom && !this.closed) this.setRoster(roster, joiningRoom)
       }, presenter => {
         if (this.room === room && !this.closed) this.update({ presenter })
+      }, teamCode => {
+        if (this.room === room && !this.closed) this.update({ teamCode })
       })
+      void room.ensureTeamCode().then(teamCode => {
+        if (this.room === joiningRoom && !this.closed && teamCode) this.update({ teamCode })
+      }).catch(() => {})
     } catch (error) {
       room?.close()
       if (this.closed || this.room !== room) return

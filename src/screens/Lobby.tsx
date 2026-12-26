@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { applyTrackConstraints, captureInput, deviceError, microphoneMatchesSettings, restartMicrophone, stopTracks } from '../media/devices'
 import type { CallSettings } from '../settings'
-import { newRoom, roomFromInvite } from '../room'
+import { newRoom, validTeamCode } from '../room'
+import { resolveTeamCode } from '../firebase/room'
 import { VideoFeed } from '../components/Media'
 import { DevicePicker } from '../components/DevicePicker'
 
@@ -136,15 +137,31 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
     }
   }
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault()
     if (busy || restartingMicrophone.current) return
     let id = room
     const entered = inviteInput.trim()
     if (entered) {
-      id = roomFromInvite(entered)
+      if (!validTeamCode(entered)) {
+        setInputError('Enter a valid 4-digit team code.')
+        return
+      }
+      setBusy(true)
+      setInputError('')
+      try {
+        id = await resolveTeamCode(entered)
+      } catch {
+        if (!closed.current) {
+          setBusy(false)
+          setInputError('Could not look up that team code. Check your connection.')
+        }
+        return
+      }
+      if (closed.current || handedOff.current) return
       if (!id) {
-        setInputError('Enter a valid iConnect invite link.')
+        setBusy(false)
+        setInputError('No active meeting found for that team code.')
         return
       }
     }
@@ -180,10 +197,12 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
           disabled={!supported} busy={inputsBusy} toggle={() => toggleInput('audio', audio, selectedAudio)}
           pick={id => audio ? void preview('audio', id) : setSelectedAudio(id)} />
         {!room && <label className="invite-field">
-          <span>Direct link</span>
+          <span>Team code</span>
           <input value={inviteInput}
+            inputMode="numeric"
+            maxLength={4}
             onChange={event => { onInviteChange(event.target.value); setInputError('') }}
-            placeholder="Paste a link to join" autoComplete="off" />
+            placeholder="Enter 4-digit team code" autoComplete="off" />
         </label>}
         {(error || inputError || !supported) && <p className="notice" role="alert">{inputError || error || 'Open the app over HTTPS or localhost to use your devices.'}</p>}
         <button className="button primary join-button" disabled={Boolean(error) || inputsBusy || !supported}>

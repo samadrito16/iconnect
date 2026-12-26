@@ -7,6 +7,14 @@ export type Presenter = { uid: string; seat: Seat; shareId: string }
 export const validRoom = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
 
+export const validTeamCode = (code: unknown): code is string =>
+  typeof code === 'string' && /^[0-9]{4}$/.test(code)
+
+export function newTeamCode() {
+  const value = crypto.getRandomValues(new Uint16Array(1))[0] % 10_000
+  return value.toString().padStart(4, '0')
+}
+
 export const desktopInvite = (room: string) => `iconnect://join?room=${room}`
 
 export function roomFromInvite(input: string) {

@@ -100,6 +100,11 @@
             ".validate": false
           }
         },
+        "teamCode": {
+          ".read": "auth != null && $room.matches(/^[a-f0-9]{32}$/)",
+          ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid)",
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}$/)"
+        },
         "signals": {
           "$from": {
             ".write": "auth != null && auth.uid === $from && !newData.exists()",
@@ -123,6 +128,22 @@
               }
             }
           }
+        }
+      }
+    },
+    "teamCodes": {
+      "$code": {
+        ".read": "auth != null && $code.matches(/^[0-9]{4}$/)",
+        ".write": "auth != null && $code.matches(/^[0-9]{4}$/) && (((!data.exists() || !(root.child('rooms').child(data.child('room').val()).child('seats').child('1').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('2').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('3').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('4').exists())) && (!newData.exists() || (newData.child('uid').val() === auth.uid && (root.child('rooms').child(newData.child('room').val()).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('4').child('uid').val() === auth.uid)))) || (!newData.exists() && data.exists() && (root.child('rooms').child(data.child('room').val()).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('4').child('uid').val() === auth.uid)))",
+        ".validate": "newData.hasChildren(['room', 'uid'])",
+        "room": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+        },
+        "uid": {
+          ".validate": "newData.isString() && newData.val() === auth.uid"
+        },
+        "$other": {
+          ".validate": false
         }
       }
     }

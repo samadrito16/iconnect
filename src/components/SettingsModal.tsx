@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef } from 'react'
-import { RotateCcw, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Check, Copy, RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_SETTINGS, type AppTheme, type AudioQuality, type CallSettings, type CameraFps, type CameraResolution,
   type PresentingCameraHeight, type ScreenFps, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
@@ -89,13 +89,16 @@ function ToggleRow({ label, checked, onChange }: {
   </button>
 }
 
-export function SettingsModal({ settings, onChange, onClose }: {
+export function SettingsModal({ settings, inCall = false, teamId, onChange, onClose }: {
   settings: CallSettings
+  inCall?: boolean
+  teamId?: string
   onChange: (next: CallSettings) => void
   onClose: () => void
 }) {
   const titleId = useId()
   const closeButton = useRef<HTMLButtonElement>(null)
+  const [copiedTeamId, setCopiedTeamId] = useState(false)
 
   useEffect(() => {
     closeButton.current?.focus()
@@ -180,6 +183,27 @@ export function SettingsModal({ settings, onChange, onClose }: {
             <ChoicePicker className="setting-row" label="Theme" value={settings.theme} options={themeOptions}
               onChange={value => set('theme', value)} />
           </fieldset>
+
+          {inCall && <fieldset className="settings-group">
+            <legend>Meeting</legend>
+            <div className="setting-row">
+              <span className="setting-label">Team ID</span>
+              <div className="team-id-control">
+                <code className="team-id-value" aria-label="Team ID">{teamId ?? '…'}</code>
+                {teamId && <button type="button" className="button team-id-copy"
+                  aria-label="Copy team ID"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(teamId).then(() => {
+                      setCopiedTeamId(true)
+                      setTimeout(() => setCopiedTeamId(false), 1800)
+                    }).catch(() => {})
+                  }}>
+                  {copiedTeamId ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  <span>{copiedTeamId ? 'Copied' : 'Copy'}</span>
+                </button>}
+              </div>
+            </div>
+          </fieldset>}
         </div>
       </div>
     </section>

@@ -3,8 +3,23 @@ import {
   get, onDisconnect, onValue, ref, remove, set, update,
   type DatabaseReference, type OnDisconnect,
 } from 'firebase/database'
-import { newRoom, seats, type Member, type Presenter, type Roster, type Seat } from '../room'
+import { newRoom, newTeamCode, seats, validRoom, validTeamCode, type Member, type Presenter, type Roster, type Seat } from '../room'
 import { openFirebase } from './client'
+
+export async function resolveTeamCode(code: string): Promise<string | undefined> {
+  if (!validTeamCode(code)) return undefined
+  const service = openFirebase()
+  try {
+    await signInAnonymously(service.auth)
+    const entry = (await get(ref(service.db, `teamCodes/${code}`))).val() as { room?: unknown } | null
+    if (!entry || !validRoom(entry.room)) return undefined
+    const roster = (await get(ref(service.db, `rooms/${entry.room}/seats`))).val() as Roster | null
+    const occupied = Boolean(roster && seats.some(seat => Boolean(roster[seat])))
+    return occupied ? entry.room : undefined
+  } finally {
+    service.close()
+  }
+}
 
 export class RoomFull extends Error {
   constructor() { super('This room has four participants. Try again when a place opens.') }
@@ -71,9 +86,42 @@ export class RoomConnection {
     throw new RoomFull()
   }
 
-  watch(roster: (items: Roster) => void, presenter: (presenter: Presenter | null) => void) {
+  watch(
+    roster: (items: Roster) => void,
+    presenter: (presenter: Presenter | null) => void,
+    teamCode?: (code: string | undefined) => void,
+  ) {
     this.listeners.push(onValue(this.at('seats'), snap => roster(snap.val() ?? {})))
     this.listeners.push(onValue(this.at('presenter'), snap => presenter(snap.val())))
+    if (teamCode) {
+      this.listeners.push(onValue(this.at('teamCode'), snap => {
+        const val = snap.val()
+        teamCode(validTeamCode(val) ? val : undefined)
+      }))
+    }
+  }
+
+  async ensureTeamCode(): Promise<string | undefined> {
+    if (!this.seat || this.leaving) return undefined
+    const existing = (await get(this.at('teamCode'))).val()
+    if (validTeamCode(existing)) {
+      const entry = (await get(ref(this.service.db, `teamCodes/${existing}`))).val() as { room?: unknown } | null
+      if (entry?.room === this.roomId) return existing
+    }
+    for (let attempt = 0; attempt < 20; attempt++) {
+      this.ensureOpen()
+      const code = newTeamCode()
+      try {
+        await set(ref(this.service.db, `teamCodes/${code}`), { room: this.roomId, uid: this.uid })
+        this.ensureOpen()
+        await set(this.at('teamCode'), code)
+        return code
+      } catch (error) {
+        if (String(error).includes('PERMISSION_DENIED')) continue
+        throw error
+      }
+    }
+    return undefined
   }
 
   updateMedia(status: Pick<Member, 'camera' | 'mic'>) {
@@ -122,12 +170,32 @@ export class RoomConnection {
     await Promise.race([
       (async () => {
         await this.releasePresenter()
+        await this.cleanupTeamCodeIfLast()
         if (this.seatRef) await this.release(this.seatRef)
         await Promise.allSettled([...this.cleanup.keys()].map(path => this.release(path)))
       })(),
       new Promise<void>(resolve => setTimeout(resolve, 900)),
     ])
     this.close()
+  }
+
+  private async cleanupTeamCodeIfLast() {
+    if (!this.seat) return
+    try {
+      const [rosterSnap, codeSnap] = await Promise.all([get(this.at('seats')), get(this.at('teamCode'))])
+      const roster = rosterSnap.val() as Roster | null
+      const code = codeSnap.val()
+      const others = Boolean(roster && seats.some(seat => seat !== this.seat && Boolean(roster[seat])))
+      if (others || !validTeamCode(code)) return
+      const codeRef = ref(this.service.db, `teamCodes/${code}`)
+      const entry = (await get(codeRef)).val() as { room?: unknown } | null
+      await Promise.allSettled([
+        entry?.room === this.roomId ? remove(codeRef) : Promise.resolve(),
+        remove(this.at('teamCode')),
+      ])
+    } catch {
+      // Best-effort cleanup; stale codes are also reclaimable by security rules.
+    }
   }
 
   close() {

@@ -6,7 +6,7 @@ import {
   applyTrackConstraints, cameraConstraintsFor, captureScreen, macbookScreenConstraints,
   micConstraintsFor, screenConstraints, screenContentHint, standardScreenConstraints,
 } from '../../src/media/devices'
-import { newRoom, validRoom } from '../../src/room'
+import { newRoom, newTeamCode, validRoom, validTeamCode } from '../../src/room'
 import {
   DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
@@ -37,6 +37,17 @@ describe('room IDs', () => {
     expect(validRoom(first)).toBe(true)
     expect(newRoom()).not.toBe(first)
     expect(validRoom(`${first}/`)).toBe(false)
+  })
+
+  it('creates valid 4-digit numeric team codes and rejects non-4-digit values', () => {
+    for (let i = 0; i < 20; i++) {
+      expect(validTeamCode(newTeamCode())).toBe(true)
+    }
+    expect(validTeamCode('0042')).toBe(true)
+    expect(validTeamCode('123')).toBe(false)
+    expect(validTeamCode('12345')).toBe(false)
+    expect(validTeamCode('abcd')).toBe(false)
+    expect(validTeamCode('')).toBe(false)
   })
 })
 

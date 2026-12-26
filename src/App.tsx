@@ -80,7 +80,7 @@ export default function App() {
     url.searchParams.delete('room')
     history.replaceState(null, '', url)
     setRoom('')
-    setInviteInput(call?.invite ?? '')
+    setInviteInput('')
     setCall(undefined)
     setView(initialView())
   }
@@ -109,6 +109,6 @@ export default function App() {
           error={setupError()} settings={settings} join={join} />
       </>}
     </div>
-    {settingsOpen && <SettingsModal settings={settings} onChange={updateSettings} onClose={closeSettings} />}
+    {settingsOpen && <SettingsModal settings={settings} inCall={Boolean(call)} teamId={call ? view.teamCode : undefined} onChange={updateSettings} onClose={closeSettings} />}
   </div>
 }

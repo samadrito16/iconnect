@@ -71,11 +71,10 @@
   --dock-ink: #102438;
   --dock-focus: #0f67bd;
   --dock-off: #44627d;
-  --dock-sharing: #0f67bd;
-  --dock-sharing-hover: #0a529a;
-  --dock-sharing-ink: #ffffff;
+  --dock-sharing: #d6ecff;
+  --dock-sharing-hover: #c4e1fd;
+  --dock-sharing-ink: #12477a;
   --dock-leave-ink: #fff5f6;
-  --dock-leave-bg: linear-gradient(155deg, #d84351, #b32634);
   --dock-leave-hover: #c42f3d;
   --dock-leave-shadow: 0 4px 12px rgba(179, 38, 52, .28), inset 0 1px rgba(255, 224, 228, .28);
   --dock-fallback: #edf6fe;
@@ -154,13 +153,9 @@
   --dock-ink: #31211a;
   --dock-focus: #a83b09;
   --dock-off: #7a523d;
-  --dock-sharing: #a83b09;
-  --dock-sharing-hover: #862d08;
-  --dock-sharing-ink: #fff5e8;
-  --dock-leave-ink: #fff5e8;
-  --dock-leave-bg: linear-gradient(155deg, #c94624, #9b2c13);
-  --dock-leave-hover: #b3391b;
-  --dock-leave-shadow: 0 4px 12px rgba(155, 44, 19, .28), inset 0 1px rgba(255, 226, 194, .25);
+  --dock-sharing: #ffdfc6;
+  --dock-sharing-hover: #ffd2af;
+  --dock-sharing-ink: #70340f;
   --dock-fallback: #fff5ec;
   --settings-backdrop: rgba(45, 27, 20, .38);
   --settings-bg: linear-gradient(155deg, rgba(255, 252, 247, .96), rgba(255, 241, 226, .95));
@@ -830,12 +825,13 @@ body:has(.in-call) { min-height: 0; }
   --glyph-surface: var(--dock-sharing-hover);
   background: var(--dock-sharing-hover);
 }
-.call-control.leave {
-  color: var(--dock-leave-ink);
-  background: var(--dock-leave-bg);
-  box-shadow: var(--dock-leave-shadow);
+@media (hover: hover) {
+  .call-control.leave:hover:not(:disabled) {
+    color: var(--dock-leave-ink);
+    background: var(--dock-leave-hover);
+    box-shadow: var(--dock-leave-shadow);
+  }
 }
-.call-control.leave:hover { background: var(--dock-leave-hover); box-shadow: var(--dock-leave-shadow); }
 .call .call-controls { padding: 5px; }
 .call .call-control { min-height: 48px; grid-template-rows: 24px auto; gap: 2px; padding: 4px 2px; }
 .call .control-icon,
@@ -1096,6 +1092,26 @@ body:has(.in-call) { min-height: 0; }
 .setting-row .choice-control { width: min(100%, 216px); }
 .setting-row .choice-trigger { min-height: 36px; padding: 6px 10px; }
 .setting-row .choice-value { font-size: 13px; font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
+.team-id-control { display: flex; align-items: center; gap: 8px; }
+.team-id-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: .12em;
+  color: var(--ink);
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.team-id-copy {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .setting-toggle { width: 100%; min-height: 24px; border-radius: 5px; text-align: start; }
 .setting-toggle .switch-track { flex: none; inline-size: 34px; block-size: 20px; }
 .setting-toggle[aria-checked="true"] .switch-track { background: var(--selection-bg); }

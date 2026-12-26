@@ -84,6 +84,7 @@ test('in-call chat delivers live messages, shows unread counts and discards hist
   const stage = alex.locator('.call-stage')
   const dock = alex.getByRole('navigation', { name: 'Call controls' })
   const alexChat = dock.getByRole('button', { name: 'Chat', exact: true })
+  const leave = dock.getByRole('button', { name: 'Leave', exact: true })
   const panel = alex.getByRole('dialog', { name: 'Chat' })
   const log = panel.getByRole('log', { name: 'Chat messages' })
   const input = panel.getByRole('textbox', { name: 'Chat message' })
@@ -91,8 +92,13 @@ test('in-call chat delivers live messages, shows unread counts and discards hist
   const dockWidth = (await dock.boundingBox())!.width
   await expect(dock.getByRole('button')).toHaveCount(5)
   await expect(dock.getByRole('button').nth(2)).toHaveAccessibleName('Chat')
+  await expect(leave).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await leave.hover()
+  await expect(leave).toHaveCSS('background-color', 'rgb(196, 47, 61)')
   await alexChat.click()
   await expect(panel).toBeVisible()
+  await alex.mouse.move(0, 0)
+  await expect(alexChat).toHaveCSS('background-color', 'rgb(214, 236, 255)')
   const headerIcon = panel.getByRole('heading', { name: 'Chat' }).locator('svg')
   await expect(headerIcon).toBeVisible()
   const paths = (elements: SVGPathElement[]) => elements.map(path => path.getAttribute('d'))
@@ -208,11 +214,18 @@ test('in-call chat delivers live messages, shows unread counts and discards hist
   await settings.getByRole('option', { name: /Warm peach/ }).click()
   await settings.getByRole('button', { name: 'Close settings' }).click()
   await expect(panel).not.toHaveCSS('background-color', iceBackground)
+  await expect(alexChat).toHaveCSS('background-color', 'rgb(255, 223, 198)')
+  await expect(leave).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await leave.hover()
+  await expect(leave).toHaveCSS('background-color', 'rgb(196, 47, 61)')
   await dock.getByRole('button', { name: 'Share screen' }).click()
   await expect(alex.getByRole('region', { name: 'Shared screen' })).toBeVisible()
   await expect(panel).toBeInViewport({ ratio: 1 })
   await expect(dock).toBeInViewport({ ratio: 1 })
-  await dock.getByRole('button', { name: 'Stop sharing' }).click()
+  const stopSharing = dock.getByRole('button', { name: 'Stop sharing' })
+  await alex.mouse.move(0, 0)
+  await expect(stopSharing).toHaveCSS('background-color', 'rgb(255, 223, 198)')
+  await stopSharing.click()
 
   await bryn.getByRole('button', { name: 'Leave', exact: true }).click()
   await expect(alexTile).toHaveCount(0)
@@ -426,10 +439,10 @@ test('the lobby has matched headings and respects reduced motion', async ({ brow
   const heading = page.getByRole('heading', { name: 'Preview', exact: true })
   const fontSize = await setup.evaluate(element => getComputedStyle(element).fontSize)
   await expect(heading).toHaveCSS('font-size', fontSize)
-  const directLink = page.getByRole('textbox', { name: 'Direct link' })
-  await expect(directLink).toBeVisible()
-  await expect(directLink).toHaveCSS('padding-left', '11px')
-  for (const name of ['Display name', 'Direct link']) {
+  const teamCode = page.getByRole('textbox', { name: 'Team code' })
+  await expect(teamCode).toBeVisible()
+  await expect(teamCode).toHaveCSS('padding-left', '11px')
+  for (const name of ['Display name', 'Team code']) {
     const field = page.getByRole('textbox', { name })
     await field.click()
     await expect(field).toHaveCSS('outline-style', 'none')
@@ -464,7 +477,7 @@ test('the lobby has matched headings and respects reduced motion', async ({ brow
   await expect.poll(() => button.evaluate(element => getComputedStyle(element, '::after').animationName)).toBe('none')
 })
 
-test('leaving returns to setup with a temporary invite that can rejoin the same room', async ({ browser, baseURL }) => {
+test('leaving returns to setup with an empty team code input and can create a new room', async ({ browser, baseURL }) => {
   const landing = new URL(baseURL!)
   landing.searchParams.set('stats', '1')
   const invite = new URL(baseURL!)
@@ -472,20 +485,32 @@ test('leaving returns to setup with a temporary invite that can rejoin the same 
   const page = await guest(browser, 'Alex', `${invite.href}&stats=1`)
   await connect(page)
 
-  const inviteField = page.getByRole('textbox', { name: 'Direct link' })
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await page.getByRole('button', { name: 'Leave', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Set up your call' })).toBeVisible()
-    await expect(page).toHaveURL(landing.href)
-    await expect(inviteField).toHaveValue(invite.href)
-    if (attempt === 0) {
-      await connect(page)
-      await expect(page).toHaveURL(`${invite.href}&stats=1`)
-    }
-  }
-  await page.reload()
-  await expect(inviteField).toHaveValue('')
+  const teamCodeField = page.getByRole('textbox', { name: 'Team code' })
+  await page.getByRole('button', { name: 'Leave', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Set up your call' })).toBeVisible()
+  await expect(page).toHaveURL(landing.href)
+  await expect(teamCodeField).toHaveValue('')
   await expect(page.getByRole('button', { name: 'Create room' })).toBeEnabled()
+})
+
+test('creator gets a 4-digit Team ID in Settings and a peer can join via Team code', async ({ browser, baseURL }) => {
+  test.setTimeout(45_000)
+  const alex = await guest(browser, 'Alex', baseURL!)
+  await connect(alex, 'Create room')
+
+  await alex.getByRole('button', { name: 'Settings' }).click()
+  const dialog = alex.getByRole('dialog', { name: 'Call & media settings' })
+  const teamIdEl = dialog.getByLabel('Team ID')
+  await expect(teamIdEl).toHaveText(/^\d{4}$/)
+  const code = (await teamIdEl.textContent())!
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+
+  const bryn = await guest(browser, 'Bryn', baseURL!)
+  await bryn.getByRole('textbox', { name: 'Team code' }).fill(code)
+  await connect(bryn, 'Join room')
+
+  await expect(alex.locator('.tile-name', { hasText: 'Bryn' })).toBeVisible()
+  await expect(bryn.locator('.tile-name', { hasText: 'Alex' })).toBeVisible()
 })
 
 test('the lobby device icons turn the camera and mic on and off independently', async ({ browser, baseURL }) => {
@@ -863,6 +888,9 @@ test('a 1440p share uses the desktop viewport while leaving the controls fully v
   await viewer.setViewportSize({ width: 1440, height: 800 })
   await connect(viewer)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
+  await presenter.mouse.move(0, 0)
+  await expect(presenter.getByRole('button', { name: 'Stop sharing', exact: true }))
+    .toHaveCSS('background-color', 'rgb(214, 236, 255)')
   const video = viewer.locator('video[aria-label="Shared screen video"]')
   await expect(video).toHaveJSProperty('videoWidth', 2560, { timeout: 12_000 })
   await expect(video).toHaveJSProperty('videoHeight', 1440)
