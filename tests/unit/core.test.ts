@@ -596,6 +596,42 @@ describe('TURN and STUN configuration', () => {
 })
 
 describe('WebRTC A/V sync streams', () => {
+  it('waits for the initial remote offer before the polite peer negotiates', async () => {
+    vi.doMock('../../src/firebase/signals', () => ({
+      pairSignals: () => ({ watch: () => () => {}, send: async () => {} }),
+    }))
+    const { Peer } = await import('../../src/webrtc/peer')
+    const setLocalDescription = vi.fn(async () => {})
+    const connections: FakePeerConnection[] = []
+    class FakeMediaStream {}
+    class FakePeerConnection {
+      signalingState = 'stable'
+      remoteDescription: RTCSessionDescriptionInit | null = null
+      onnegotiationneeded?: () => void
+      setLocalDescription = setLocalDescription
+      constructor() { connections.push(this) }
+      close() {}
+    }
+    vi.stubGlobal('MediaStream', FakeMediaStream)
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+    try {
+      const relay = { available: false, close() {} } as never
+      const peer = new Peer({} as never, 'z', 'a', relay, () => {})
+      const connection = connections[0]
+      peer.start()
+      connection.onnegotiationneeded?.()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(setLocalDescription).not.toHaveBeenCalled()
+      connection.remoteDescription = { type: 'offer', sdp: 'v=0' }
+      connection.onnegotiationneeded?.()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(setLocalDescription).toHaveBeenCalledOnce()
+      peer.close()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('groups camera+mic and screen+screenAudio into separate persistent MediaStreams in addTransceiver', async () => {
     vi.doMock('../../src/firebase/signals', () => ({
       pairSignals: () => ({ watch: () => () => {}, send: async () => {} }),

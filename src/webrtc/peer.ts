@@ -80,6 +80,9 @@ export class Peer {
     this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.connectionError())
     this.pc.onnegotiationneeded = () => this.queue(async () => {
       if (this.pc.signalingState !== 'stable') return
+      // The polite side waits for the initial offer. An empty data-only
+      // connection cannot generate a bundled offer before channels arrive.
+      if (this.polite && !this.pc.remoteDescription) return
       const generation = newRoom()
       this.offerGeneration = generation
       await this.describe(generation)
@@ -286,6 +289,10 @@ export class Peer {
     }
     this.setStatus('Reconnecting')
     if (!navigator.onLine) return
+    if (this.polite && !this.pc.remoteDescription) {
+      this.scheduleRetry(Math.min(30_000, 8_000 * 2 ** Math.min(this.restartAttempts++, 2)))
+      return
+    }
     this.retrying = true
     const attempt = this.restartAttempts++
     void (async () => {
