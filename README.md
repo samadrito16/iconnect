@@ -4,7 +4,7 @@
 
 <h1 align="center">iConnect</h1>
 
-iConnect is a browser-based room for up to four people. Share an invite link, join with a camera and microphone, and present one screen while everyone's cameras remain available. Firebase manages presence and WebRTC signaling. Every call sends camera, microphone, screen video and screen audio through Cloudflare Realtime SFU. Cloudflare TURN provides relay fallback. The app has no recording feature.
+iConnect is a browser-based room for up to four people. Share an invite link or 4-digit Team code, join with a camera and microphone, chat with drag-and-drop media sharing and link previews, and present one screen while everyone's cameras remain available. Firebase manages presence and WebRTC signaling. Every call sends camera, microphone, screen video and screen audio through Cloudflare Realtime SFU. Cloudflare TURN provides relay fallback. The app has no recording feature.
 
 ## Appearance
 
@@ -78,9 +78,10 @@ For local Worker testing, put the four secrets in the ignored `worker/.dev.vars`
 
 ## Call behavior
 
-- Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
+- Join after checking your selected devices. Enter a **4-digit Team code** in the Lobby (or open an invite link directly) to join an existing call, or leave it blank to create a new room. When a meeting starts, a 4-digit **Team ID** is generated and shown at the bottom of **Settings → Meeting** with a copy button. You can turn the camera or microphone on from a room if you joined without enabling them.
+- Open **Chat** from the call dock to send text messages, share links with automatic WhatsApp-style preview cards (fetched via the Worker `/link-preview` endpoint), or drag and drop any image, video, audio file, or document (up to 10 MB per file) anywhere onto the call window to share it peer-to-peer. Chat history and shared files stay in memory for the call and are discarded when you leave.
 - Select **Share screen** to pick a tab, window, or display. Enable the browser’s **Share audio** option when offered. Sharing a browser tab is usually the most reliable way to include its sound. System audio can include other call participants and notifications. Your camera and microphone stay separate. Phones can watch and may lack the capability to present.
-- Screen sharing defaults to **Balanced** in **Settings → Screen sharing**. Choose **Text clarity** to preserve resolution and allow a lower frame-rate target during sustained congestion. Choose **Motion** for smoother video when the connection permits. The automatic frame-rate target is 60 FPS for Balanced and Motion, and 30 FPS for Text clarity. The shared screen and camera have separate upload limits, each split across viewers. The defaults are 15 Mbps for the shared screen and 5 Mbps for the camera. The **During screen share** camera setting can lower the camera limit, and the shared screen gets higher sender priority. Choose **Native (source size)** or a fixed resolution as needed.
+- Screen sharing defaults to **Balanced** in **Settings → Screen sharing**. Choose **Text clarity** for crisp VP9 encoding up to 1440p at 30 fps (falling back to H.264 if CPU-constrained). Choose **Motion** for smoother video when the connection permits. The automatic frame-rate target is 60 FPS for Balanced and Motion, and 30 FPS for Text clarity. The shared screen and camera have separate upload limits, each split across viewers. The defaults are 15 Mbps for the shared screen and 5 Mbps for the camera. The **During screen share** camera setting can lower the camera limit, and the shared screen gets higher sender priority. Choose **Native (source size)** or a fixed resolution as needed.
 - Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. A speed test measures a different path from the WebRTC connection. Add `?stats=1` and open **Connection stats** in the call header to compare sent and received resolution, FPS, bitrate, codec, route and the browser’s upload estimate. A slow relay may need a different network or a connection retry. Some browsers require stopping and restarting sharing to apply capture changes.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
