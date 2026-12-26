@@ -74,6 +74,34 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const group = members.length >= 3
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
 
+  const localTile = {
+    key: uid || 'local',
+    cameraOn: Boolean(video),
+    element: <CameraTile key={uid || 'local'} name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
+      getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />,
+  }
+  const remoteTiles = remoteMembers.map(member => {
+    const peer = peers[member.uid]
+    return {
+      key: member.uid,
+      cameraOn: member.camera,
+      element: <CameraTile key={member.uid} name={member.name}
+        track={member.camera ? peer?.tracks.camera : undefined}
+        camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
+        getAudioContext={getAudioContext}
+        tileColor={tileColors[member.uid]}
+        pinned={pinnedMember?.uid === member.uid}
+        onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
+        retry={() => session.retryPeer(member.uid)} />,
+    }
+  })
+  const allTiles = [localTile, ...remoteTiles]
+  const onTiles = allTiles.filter(tile => tile.cameraOn)
+  const offTiles = allTiles.filter(tile => !tile.cameraOn)
+  const spotlightLayout = !hasScreen && !pinLayout && !solo && onTiles.length === 1 && offTiles.length >= 1
+  const splitCameraLayout = !hasScreen && !pinLayout && !solo && onTiles.length >= 2 && offTiles.length >= 1
+  const presentingStage = hasScreen || spotlightLayout
+
   function closeChat() {
     setReadChatCount(receivedChatCount)
     setChatOpen(false)
@@ -163,23 +191,18 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         </div>}
         {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
         {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
-        <div className={`call-stage${hasScreen ? ' presenting' : ''}`}>
+        <div className={`call-stage${presentingStage ? ' presenting' : ''}${spotlightLayout ? ' camera-spotlight' : ''}`}>
           {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
             reconnecting={screenReconnecting} />}
-          <section className="call-grid" aria-label="Participants" tabIndex={hasScreen ? 0 : undefined}>
-            <CameraTile name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
-              getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />
-            {remoteMembers.map(member => {
-              const peer = peers[member.uid]
-              return <CameraTile key={member.uid} name={member.name}
-                track={member.camera ? peer?.tracks.camera : undefined}
-                camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
-                getAudioContext={getAudioContext}
-                tileColor={tileColors[member.uid]}
-                pinned={pinnedMember?.uid === member.uid}
-                onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
-                retry={() => session.retryPeer(member.uid)} />
-            })}
+          {spotlightLayout && <div className="spotlight-stage">{onTiles[0].element}</div>}
+          <section className={`call-grid${splitCameraLayout ? ' split-camera-grid' : ''}`} aria-label="Participants"
+            tabIndex={presentingStage ? 0 : undefined}>
+            {spotlightLayout ? offTiles.map(tile => tile.element)
+              : splitCameraLayout ? <>
+                <div className="camera-group-grid camera-on-group">{onTiles.map(tile => tile.element)}</div>
+                <div className="camera-group-grid camera-off-group">{offTiles.map(tile => tile.element)}</div>
+              </>
+              : allTiles.map(tile => tile.element)}
           </section>
         </div>
         {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}
