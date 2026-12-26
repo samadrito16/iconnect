@@ -439,9 +439,22 @@ describe('call settings and live constraints', () => {
     expect(camParams.degradationPreference).toBe('balanced')
 
     expect(codecPreferenceFor('auto')).toEqual(CAMERA_CODECS)
-    expect(codecPreferenceFor('H264')).toEqual(CAMERA_CODECS)
+    expect(codecPreferenceFor('auto', 'screen', 'balanced')).toEqual(CAMERA_CODECS)
+    expect(codecPreferenceFor('auto', 'screen', 'text')).toEqual(SCREEN_CODECS)
+    expect(codecPreferenceFor('auto', 'camera', 'text')).toEqual(CAMERA_CODECS)
+    expect(codecPreferenceFor('H264', 'screen', 'text')).toEqual(CAMERA_CODECS)
     expect(codecPreferenceFor('VP9')).toEqual(SCREEN_CODECS)
     expect(codecPreferenceFor('AV1')[0]).toBe('video/AV1')
+
+    const track4k = { getSettings: () => ({ width: 3840, height: 2160 }) } as unknown as MediaStreamTrack
+    const track1440 = { getSettings: () => ({ width: 2560, height: 1440 }) } as unknown as MediaStreamTrack
+    expect(screenScale(track4k, 'auto', 'text')).toBe(1.5)
+    expect(screenScale(track1440, 'auto', 'text')).toBe(1)
+    expect(screenScale(track4k, 'auto', 'balanced')).toBe(2)
+    expect(screenConstraints(
+      { platform: 'MacIntel', width: 1512, height: 982 },
+      { ...DEFAULT_SETTINGS, screenPriority: 'text' },
+    )).toEqual({ frameRate: { ideal: 30, max: 30 }, resizeMode: { ideal: 'none' } })
 
     expect(nextScreenFallback({ cpuConstrained: 2, fallenBack: false }, true, 'video/VP9', false)).toEqual({
       state: { cpuConstrained: 2, fallenBack: false }, trigger: false,
@@ -570,18 +583,75 @@ describe('TURN and STUN configuration', () => {
       { urls: ['turn:free.expressturn.com:3478?transport=udp'], username: 'test', credential: 'test' },
     ]
     expect(stun.map(server => server.urls)).toEqual([
-      'stun:stun.l.google.com:19302',
-      'stun:stun1.l.google.com:19302',
       'stun:stun.cloudflare.com:3478',
-      'stun:free.expressturn.com:3478',
+      'stun:stun.l.google.com:19302',
     ])
     expect(withStun(stun)).toEqual(stun)
     expect(withStun(servers.slice(1))).toEqual([...stun, servers[1]])
     expect(withStun(servers)).toEqual([
       { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:free.expressturn.com:3478' },
       ...servers,
     ])
+  })
+})
+
+describe('WebRTC A/V sync streams', () => {
+  it('groups camera+mic and screen+screenAudio into separate persistent MediaStreams in addTransceiver', async () => {
+    vi.doMock('../../src/firebase/signals', () => ({
+      pairSignals: () => ({ watch: () => () => {}, send: async () => {} }),
+    }))
+    const { Peer } = await import('../../src/webrtc/peer')
+    const added: Array<{ track: MediaStreamTrack; streams: MediaStream[] }> = []
+    let pcConfig: RTCConfiguration | undefined
+    class FakeMediaStream {
+      readonly id = crypto.randomUUID()
+    }
+    class FakePeerConnection {
+      signalingState = 'stable'
+      iceConnectionState = 'new'
+      connectionState = 'new'
+      constructor(config?: RTCConfiguration) { pcConfig = config }
+      getConfiguration() { return {} }
+      setConfiguration() {}
+      getTransceivers() { return [] }
+      getSenders() { return [] }
+      createDataChannel() { return { close() {}, addEventListener() {}, removeEventListener() {} } }
+      addTransceiver(track: MediaStreamTrack, init: RTCRtpTransceiverInit) {
+        added.push({ track, streams: init.streams ?? [] })
+        return {
+          mid: null,
+          sender: { track, getParameters: () => ({ encodings: [{}] }), setParameters: async () => {} },
+        }
+      }
+      close() {}
+    }
+    vi.stubGlobal('MediaStream', FakeMediaStream)
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+    try {
+      const room = {
+        at: () => ({}),
+      } as never
+      const relay = { available: false, get: async () => [], close() {} } as never
+      const peer = new Peer(room, 'a', 'b', relay, () => {})
+      const track = (kind: string) => ({ kind, readyState: 'live' }) as unknown as MediaStreamTrack
+      const camera = track('video')
+      const mic = track('audio')
+      const screen = track('video')
+      const screenAudio = track('audio')
+      peer.setTracks({ camera, mic, screen, screenAudio })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      peer.close()
+
+      expect(pcConfig?.bundlePolicy).toBe('max-bundle')
+      expect(added).toHaveLength(4)
+      const [camCall, micCall, screenCall, screenAudioCall] = added
+      expect(camCall.streams).toHaveLength(1)
+      expect(micCall.streams[0]).toBe(camCall.streams[0])
+      expect(screenCall.streams).toHaveLength(1)
+      expect(screenAudioCall.streams[0]).toBe(screenCall.streams[0])
+      expect(screenCall.streams[0]).not.toBe(camCall.streams[0])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

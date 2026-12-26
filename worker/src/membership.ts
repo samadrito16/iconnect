@@ -1,5 +1,5 @@
 import { decodeProtectedHeader, importX509, jwtVerify } from 'jose'
-import type { Seat } from '../../src/room'
+import type { Presenter, Roster, Seat } from '../../src/room'
 
 const certEndpoint = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
 let certificates: { values: Record<string, string>; expiry: number } | undefined
@@ -38,11 +38,24 @@ export async function verifyUser(token: string, project: string) {
 }
 
 export async function checkSeat(database: string, token: string, room: string, seat: Seat, uid: string) {
+  const member = await readRoomPath<{ uid?: string }>(database, token, room, `seats/${seat}`)
+  return member?.uid === uid
+}
+
+export async function readMediaRoom(database: string, token: string, room: string) {
+  const [roster, presenter] = await Promise.all([
+    readRoomPath<Roster>(database, token, room, 'seats'),
+    readRoomPath<Presenter>(database, token, room, 'presenter'),
+  ])
+  return { roster: roster ?? {}, presenter: presenter && roster?.[presenter.seat]?.uid === presenter.uid ? presenter.uid : undefined }
+}
+
+async function readRoomPath<T>(database: string, token: string, room: string, path: string) {
   const endpoint = new URL(database)
   if (endpoint.protocol !== 'https:' || !/\.(firebaseio\.com|firebasedatabase\.app)$/.test(endpoint.hostname)) {
     throw new Error('database-url')
   }
-  endpoint.pathname = `/rooms/${room}/seats/${seat}.json`
+  endpoint.pathname = `/rooms/${room}/${path}.json`
   endpoint.searchParams.set('auth', token)
   let response: Response
   try {
@@ -50,8 +63,7 @@ export async function checkSeat(database: string, token: string, room: string, s
   } catch {
     throw new Error('database-fetch')
   }
-  if (response.status === 401 || response.status === 403) return false
+  if (response.status === 401 || response.status === 403) return null
   if (!response.ok) throw new Error(`database-http-${response.status}`)
-  const member = await response.json() as { uid?: string } | null
-  return member?.uid === uid
+  return await response.json() as T | null
 }

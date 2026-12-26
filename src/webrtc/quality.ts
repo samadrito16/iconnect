@@ -1,6 +1,6 @@
 import {
   DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
-  type PresentingCameraHeight, type ScreenResolution, type VideoCodecPreference,
+  type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 export const PRESENTING_CAMERA_BITRATE = 1_000_000
@@ -13,13 +13,19 @@ export const SCREEN_CODECS = ['video/VP9', 'video/AV1', 'video/H264', 'video/VP8
 export const AV1_CODECS = ['video/AV1', 'video/VP9', 'video/H264', 'video/VP8'] as const
 const HELPER_CODECS = new Set(['video/rtx', 'video/red', 'video/ulpfec', 'video/flexfec-03'])
 
-export function codecPreferenceFor(codec: VideoCodecPreference) {
+export function codecPreferenceFor(
+  codec: VideoCodecPreference,
+  role: 'camera' | 'screen' = 'camera',
+  priority: ScreenPriority = 'balanced',
+) {
   if (codec === 'VP9') return SCREEN_CODECS
   if (codec === 'AV1') return AV1_CODECS
+  if (codec === 'auto' && role === 'screen' && priority === 'text') return SCREEN_CODECS
   return CAMERA_CODECS
 }
 
-export const screenTargetFps = (settings: CallSettings) => settings.screenFps === 'auto' ? 60 : settings.screenFps
+export const screenTargetFps = (settings: CallSettings) =>
+  settings.screenFps === 'auto' ? (settings.screenPriority === 'text' ? 30 : 60) : settings.screenFps
 export type ScreenRateState = { fps: number; candidate?: number; samples: number }
 export const initialScreenRate = (settings: CallSettings): ScreenRateState => ({ fps: screenTargetFps(settings), samples: 0 })
 
@@ -130,8 +136,13 @@ export function presentingCameraScale(
   return Math.max(1, Math.min(settings.width, settings.height) / targetHeight)
 }
 
-export function screenScale(track: MediaStreamTrack | null | undefined, resolution: ScreenResolution) {
-  const target = screenTargetSize(resolution)
+export function screenScale(
+  track: MediaStreamTrack | null | undefined,
+  resolution: ScreenResolution,
+  priority: ScreenPriority = 'balanced',
+) {
+  const effective = resolution === 'auto' && priority === 'text' ? '1440p' : resolution
+  const target = screenTargetSize(effective)
   const source = track?.getSettings?.()
   if (!target || !source?.width || !source?.height) return 1
   const portrait = source.height > source.width
@@ -171,7 +182,7 @@ export async function tuneSender(
   }
   const throttledCamera = role === 'camera' && presenting && settings.presentingCameraHeight !== 'full'
   const maxBitrate = videoBitrate ?? (role === 'screen' ? settings.screenBitrate : cameraBitrateCap(settings, presenting))
-  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution) : 1
+  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution, settings.screenPriority) : 1
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
     encoding.priority = role === 'screen' ? 'high' : 'low'

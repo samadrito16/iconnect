@@ -37,7 +37,7 @@ jobs:
           VAR_DATABASE_URL: ${{ vars.VITE_FIREBASE_DATABASE_URL }}
           VAR_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           VAR_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
-          VAR_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT }}
+          VAR_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT || 'https://iconnect-turn.samadrito16-iconnect.workers.dev/turn-credentials' }}
         run: |
           node -e '
           const fs = require("node:fs");

@@ -34,6 +34,8 @@ export class Peer {
   private ignored = new Set<string>()
   private roles: TrackRoles = {}
   private senders = new Map<MediaRole, RTCRtpTransceiver>()
+  private cameraStream = new MediaStream()
+  private screenStream = new MediaStream()
   private screenFallback = initialScreenFallback()
   private screenRate = initialScreenRate(DEFAULT_SETTINGS)
   private presenting = false
@@ -59,12 +61,14 @@ export class Peer {
     private replaceStalled?: () => void, private initialRetryDelay = 5_000,
     private onChat?: (raw: string) => void,
     private onMedia?: (data: string | ArrayBuffer) => void,
+    private sharedRelay = false,
   ) {
     this.screenRate = initialScreenRate(settings)
     const initialIce = stun
     this.relayConfiguration = JSON.stringify(initialIce)
     this.pc = new RTCPeerConnection({
       iceServers: initialIce,
+      bundlePolicy: 'max-bundle',
       ...(initialIce.length ? { iceCandidatePoolSize: 2 } : {}),
     })
     this.channel = pairSignals(room, local, remote)
@@ -142,10 +146,14 @@ export class Peer {
         if (desired) {
           const transceiver = this.pc.addTransceiver(desired, {
             direction: 'sendrecv',
+            streams: [this.streamFor(role)],
             ...(video ? { sendEncodings: [{ maxBitrate: bitrates[role] }] } : {}),
           })
           if (video) {
-            preferVideoCodecs(transceiver, codecPreferenceFor(this.settings.videoCodec))
+            preferVideoCodecs(
+              transceiver,
+              codecPreferenceFor(this.settings.videoCodec, role as 'camera' | 'screen', this.settings.screenPriority),
+            )
           }
           this.senders.set(role, transceiver)
           if (role === 'screenAudio') await configureScreenAudio(transceiver.sender)
@@ -243,7 +251,9 @@ export class Peer {
 
   updateSettings(settings: CallSettings) {
     const previous = this.settings
-    const codecChanged = this.settings.videoCodec !== settings.videoCodec
+    const screenCodecChanged = settings.videoCodec === 'auto' &&
+      (previous.screenPriority === 'text') !== (settings.screenPriority === 'text')
+    const codecChanged = this.settings.videoCodec !== settings.videoCodec || screenCodecChanged
     const rateChanged = previous.screenFps !== settings.screenFps || previous.screenPriority !== settings.screenPriority
     if (rateChanged) this.screenRate = initialScreenRate(settings)
     const senderChanged = previous.cameraBitrate !== settings.cameraBitrate ||
@@ -326,10 +336,14 @@ export class Peer {
     this.cancelRetry()
     clearInterval(this.samples)
     clearInterval(this.renew)
-    this.relay.close()
+    if (!this.sharedRelay) this.relay.close()
     this.chatChannel = undefined
     this.mediaChannel = undefined
     this.pc.close()
+  }
+
+  private streamFor(role: MediaRole) {
+    return role === 'screen' || role === 'screenAudio' ? this.screenStream : this.cameraStream
   }
 
   private queue(work: () => void | Promise<void>) {
@@ -498,7 +512,10 @@ export class Peer {
     let applied = false
     for (const role of ['camera', 'screen'] as const) {
       const transceiver = this.senders.get(role)
-      if (transceiver && preferVideoCodecs(transceiver, codecPreferenceFor(this.settings.videoCodec))) {
+      if (transceiver && preferVideoCodecs(
+        transceiver,
+        codecPreferenceFor(this.settings.videoCodec, role, this.settings.screenPriority),
+      )) {
         applied = true
       }
     }
@@ -548,7 +565,7 @@ export class Peer {
     const previousRate = this.screenRate
     this.screenRate = nextScreenRate(previousRate, this.settings, next.availableMbps, report?.limitation === 'bandwidth')
     const targetFps = this.screenRate.fps
-    const scale = screenScale(screen.sender.track, this.settings.screenResolution)
+    const scale = screenScale(screen.sender.track, this.settings.screenResolution, this.settings.screenPriority)
     const screenEncoding = screen.sender.getParameters().encodings?.[0]
     const scaleChanged = Boolean(screenEncoding && Math.abs((screenEncoding.scaleResolutionDownBy ?? 1) - scale) > 0.01)
     const fpsChanged = Boolean(screenEncoding && screenEncoding.maxFramerate !== targetFps &&
@@ -626,6 +643,7 @@ export class Peer {
 
 export type PeerView = {
   status: PeerStatus
+  transport?: 'sfu'
   tracks: MediaTracks
   screenFpsCap?: number
   stats: Omit<ConnectionStats, 'video'> & { video: Array<ConnectionStats['video'][number] & { role?: string }> }

@@ -4,7 +4,7 @@
 
 <h1 align="center">iConnect</h1>
 
-iConnect is a browser-based room for up to four people. Share an invite link, join with a camera and microphone, and present one screen while everyone's cameras remain available. Firebase exchanges signaling data. Browsers send media over WebRTC in a full mesh. The app has no recording feature.
+iConnect is a browser-based room for up to four people. Share an invite link, join with a camera and microphone, and present one screen while everyone's cameras remain available. Firebase manages presence and WebRTC signaling. Every call sends camera, microphone, screen video and screen audio through Cloudflare Realtime SFU. Cloudflare TURN provides relay fallback. The app has no recording feature.
 
 ## Appearance
 
@@ -36,7 +36,7 @@ Open the localhost URL printed by Vite. Create a room and use its invite link in
 1. Create a Firebase project on the Spark plan and register a web app.
 2. Enable the **Anonymous** sign-in provider under Authentication.
 3. Create a Realtime Database in locked mode. Copy the exact database URL for its region.
-4. Copy `.env.example` to `.env.local`. Fill in the five Firebase values using the web app configuration and the database URL. Leave the TURN endpoint empty until the private Worker is deployed.
+4. Copy `.env.example` to `.env.local`. Fill in the five Firebase values using the web app configuration and the database URL. Set the Worker endpoint after deploying it.
 5. Authenticate the Firebase CLI and deploy the rules to your project. Replace `YOUR_PROJECT_ID` with the project ID you configured.
 
 ```sh
@@ -53,35 +53,34 @@ Run `npm run build` to create `dist/`. For Cloudflare Pages, use `npm run build`
 
 Open the HTTPS site on the laptop and send the invite link to the phone. A phone cannot use its camera or microphone from an ordinary HTTP address on your LAN. Localhost is a secure-context exception on the device that serves the app. See the [browser media capture requirements](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia).
 
-## Turnix relay
+## Cloudflare Realtime
 
-iConnect uses [Turnix](https://turnix.io/docs/getting-started/quickstart) for STUN and temporary TURN credentials. Direct connections are preferred by WebRTC. Restricted networks may need the relay. Without a configured credential endpoint, the app can still attempt direct connections.
+Every new room uses the SFU automatically. Firebase manages the four seats, Team codes and presenter ownership. Peer connections carry chat and files. Room links and Team codes still identify the meeting for participants. No room allowlist or Firebase transport setting is required.
 
-The Cloudflare Worker in `worker/` hosts the private credential endpoint. It verifies the Firebase identity and room seat, rate-limits requests and calls Turnix from the server. The Turnix API token must stay in a Worker secret. Never put it in a Vite variable, desktop configuration or GitHub.
-
-1. Set `APP_ORIGIN`, `FIREBASE_PROJECT_ID` and `FIREBASE_DATABASE_URL` in `worker/wrangler.jsonc` to match your deployment. Use distinct rate-limit namespace IDs within the Cloudflare account.
-2. Sign in and deploy the Worker. Enter the Turnix project API token when prompted for the secret.
+1. Create a Cloudflare Realtime SFU app and TURN key. Set `SFU_APP_ID`, `SFU_APP_SECRET`, `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` as Worker secrets. Keep these values off the client and out of source control. See the [SFU setup](https://developers.cloudflare.com/realtime/sfu/get-started/) and [TURN credential guide](https://developers.cloudflare.com/realtime/turn/generate-credentials/).
+2. Set the allowed web origins, Firebase project ID and database URL in `worker/wrangler.jsonc`. Use distinct rate-limit namespace IDs in your Cloudflare account. Deploy the Worker and its Durable Object binding.
 
 ```sh
-npx wrangler login
 npx wrangler deploy --config worker/wrangler.jsonc
-npx wrangler secret put TURNIX_API_TOKEN --config worker/wrangler.jsonc
+npx wrangler secret put SFU_APP_ID --config worker/wrangler.jsonc
+npx wrangler secret put SFU_APP_SECRET --config worker/wrangler.jsonc
+npx wrangler secret put TURN_KEY_ID --config worker/wrangler.jsonc
+npx wrangler secret put TURN_KEY_API_TOKEN --config worker/wrangler.jsonc
+npx firebase deploy --only database --project YOUR_PROJECT_ID
 ```
 
-3. Set `VITE_TURN_ENDPOINT` to the Worker HTTPS URL ending in `/turn-credentials`, then rebuild. For GitHub Pages, set the URL as the repository Actions variable `VITE_TURN_ENDPOINT` and run the Pages workflow. The URL is public and contains no secret.
-4. For a desktop build, set `turnEndpoint` in the local `desktop/renderer-config.json` to the same URL. The Worker accepts the desktop app origin as well as the configured web origin.
+3. Set `VITE_TURN_ENDPOINT` to the Worker HTTPS URL ending in `/turn-credentials` and build the web app. Set the desktop `turnEndpoint` to the same URL. Deploy the updated clients. Older clients must update to join new meetings. Existing legacy seats can leave or update their media status while the room drains.
+4. Create a room normally and join from another browser. Open `?stats=1` and check **Connection stats** for the SFU route. Test screen video and audio, chat and file transfer. Test a restricted network to confirm TURN relay fallback.
 
-The Worker issues one-hour credentials. The app refreshes them when needed. If the usage limit is reached, relay issuance stops until the provider allows it again. Check the [Turnix plan limits](https://turnix.io/docs/concepts/usage-limits) and monitor usage. A connection using the relay shows **Relay** in the **Connection stats** panel.
+For local Worker testing, put the four secrets in the ignored `worker/.dev.vars` file. Run `npx wrangler dev --config worker/wrangler.jsonc --var APP_ORIGIN:http://localhost:5173` and set `VITE_TURN_ENDPOINT=http://localhost:8787/turn-credentials` in `.env.local`. Use a real Firebase project for this test. Emulator mode uses local peer connections and does not call the Worker.
 
-For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.vars` file. Run the Worker with `npx wrangler dev --config worker/wrangler.jsonc --var APP_ORIGIN:http://localhost:5173`. Set `VITE_TURN_ENDPOINT=http://localhost:8787/turn-credentials` in `.env.local` and run `npm run dev`. Use a real Firebase project for this test. Emulator mode does not call the Worker.
-
-**Cost.** Firebase and Worker hosting have their own plan limits. Check the [Firebase pricing](https://firebase.google.com/pricing), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and Turnix dashboard before enabling paid plans. Rate limits restrict credential issuance and do not cap relay traffic.
+**Cost.** Cloudflare Realtime shares a 1,000 GB monthly egress allowance across SFU and TURN, with a per-GB charge above it. There is no application spending cutoff. Monitor [Billable Usage](https://developers.cloudflare.com/billing/manage/billable-usage/) and [Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/). Firebase, Workers and Durable Objects have separate limits and pricing.
 
 ## Call behavior
 
 - Join after checking your selected devices. You can turn the camera or microphone on from a room if you joined without enabling them.
 - Select **Share screen** to pick a tab, window, or display. Enable the browser’s **Share audio** option when offered. Sharing a browser tab is usually the most reliable way to include its sound. System audio can include other call participants and notifications. Your camera and microphone stay separate. Phones can watch and may lack the capability to present.
-- Screen sharing defaults to **Text clarity** in **Settings → Screen sharing**. It asks the encoder to preserve resolution and can lower the frame-rate target during sustained congestion. Choose **Motion** for smoother video when the connection permits. The default frame-rate target is 60 FPS. The shared screen and camera have separate upload limits, each split across viewers. The defaults are 15 Mbps for the shared screen and 5 Mbps for the camera. The **During screen share** camera setting can lower the camera limit, and the shared screen gets higher sender priority. Choose **Native (source size)** or a fixed resolution as needed.
+- Screen sharing defaults to **Balanced** in **Settings → Screen sharing**. Choose **Text clarity** to preserve resolution and allow a lower frame-rate target during sustained congestion. Choose **Motion** for smoother video when the connection permits. The automatic frame-rate target is 60 FPS for Balanced and Motion, and 30 FPS for Text clarity. The shared screen and camera have separate upload limits, each split across viewers. The defaults are 15 Mbps for the shared screen and 5 Mbps for the camera. The **During screen share** camera setting can lower the camera limit, and the shared screen gets higher sender priority. Choose **Native (source size)** or a fixed resolution as needed.
 - Browsers adapt the actual resolution and frame rate to the capture source, encoder and network. A speed test measures a different path from the WebRTC connection. Add `?stats=1` and open **Connection stats** in the call header to compare sent and received resolution, FPS, bitrate, codec, route and the browser’s upload estimate. A slow relay may need a different network or a connection retry. Some browsers require stopping and restarting sharing to apply capture changes.
 - Leaving stops local tracks immediately. Firebase disconnect cleanup releases the room seat after the service detects a lost tab.
 
@@ -97,7 +96,7 @@ For local Worker testing, put `TURNIX_API_TOKEN` in the ignored `worker/.dev.var
 | Share button unavailable | Wait for the presenter to finish or open the room in a desktop browser with display capture support. |
 | No shared audio | Stop sharing and select a browser tab with its audio option enabled. Window and system audio depend on the browser and operating system. If playback is blocked, select **Play shared audio** on the viewer. |
 | Screen text is blurry | Use **Text clarity**, check sent resolution and relay latency in `?stats=1`, and try another network if the relay is constrained. The bitrate setting is a ceiling. |
-| TURN unavailable | Check the Worker origin, Firebase project, database URL and Turnix Worker secret configuration. |
+| TURN unavailable | Check the Worker origin, Firebase project, database URL and Cloudflare Worker TURN key configuration. |
 
 ## Verification
 

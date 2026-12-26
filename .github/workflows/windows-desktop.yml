@@ -24,7 +24,7 @@ jobs:
       - name: Read public Firebase web configuration
         run: node desktop/read-public-config.mjs
         env:
-          ICONNECT_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT }}
+          ICONNECT_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT || 'https://iconnect-turn.samadrito16-iconnect.workers.dev/turn-credentials' }}
       - name: Build renderer
         run: npm --prefix desktop run build:renderer
       - name: Package Windows x64

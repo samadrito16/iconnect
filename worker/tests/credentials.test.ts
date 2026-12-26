@@ -10,7 +10,7 @@ it('requests Turnix credentials privately and converts the expiry', async () => 
     expiresAt: expiry,
     iceServers: [
       { urls: ['stun:stun.turnix.io:3478'] },
-      { urls: ['turn:region.turnix.io:3478', 'turns:region.turnix.io:443'], username: 'temp', credential: 'password' },
+      { urls: ['turns:region.turnix.io:443', 'turn:region.turnix.io:3478?transport=tcp', 'turn:region.turnix.io:3478'], username: 'temp', credential: 'password' },
     ],
   }))
   vi.stubGlobal('fetch', fetch)
@@ -22,29 +22,37 @@ it('requests Turnix credentials privately and converts the expiry', async () => 
   expect(result.expiresAt).toBe(Date.parse(expiry))
   expect(JSON.stringify(result)).not.toContain('private-token')
   expect(result.iceServers).toHaveLength(2)
+  expect(result.iceServers[1].urls).toEqual(['turn:region.turnix.io:3478', 'turns:region.turnix.io:443'])
 })
 
 it('rejects missing relays, expired responses and provider limits', async () => {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ expiresAt: new Date(Date.now() + 3600_000).toISOString(), iceServers: [{ urls: 'stun:example.org' }] }))
+    .mockResolvedValueOnce(Response.json({ expiresAt: new Date(Date.now() + 3600_000).toISOString(), iceServers: [
+      { urls: 'turn:example.org:3478?transport=tcp', username: 'temp', credential: 'password' },
+    ] }))
     .mockResolvedValueOnce(Response.json({ expiresAt: 'invalid', iceServers: [] }))
     .mockResolvedValueOnce(new Response(null, { status: 429 }))
   vi.stubGlobal('fetch', fetch)
   await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
   await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
+  await expect(issueCredentials('test', context)).rejects.toBeInstanceOf(TurnixError)
   await expect(issueCredentials('test', context)).rejects.toMatchObject({ status: 429 })
 })
 
-it('expands static ExpressTURN URLs into UDP and TCP relays', () => {
+it('defaults a static relay to UDP and filters and orders explicitly configured relays', () => {
   expect(expandTurnUrls('free.expressturn.com:3478')).toEqual([
     'turn:free.expressturn.com:3478?transport=udp',
-    'turn:free.expressturn.com:3478?transport=tcp',
   ])
-  const result = issueStaticCredentials('free.expressturn.com:3478', 'user1', 'pass1')
+  const result = issueStaticCredentials(
+    'turns:example.org:443?transport=tcp,free.expressturn.com:3478,turn:example.org:80?transport=tcp',
+    'user1',
+    'pass1',
+  )
   expect(result.iceServers).toEqual([{
     urls: [
       'turn:free.expressturn.com:3478?transport=udp',
-      'turn:free.expressturn.com:3478?transport=tcp',
+      'turns:example.org:443?transport=tcp',
     ],
     username: 'user1',
     credential: 'pass1',

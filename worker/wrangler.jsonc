@@ -3,13 +3,20 @@
   "name": "iconnect-turn",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  "durable_objects": {
+    "bindings": [{ "name": "SFU_ROOM", "class_name": "SfuRoom" }]
+  },
+  "migrations": [{ "tag": "sfu-v1", "new_sqlite_classes": ["SfuRoom"] }],
   "vars": {
     "APP_ORIGIN": "https://samadrito16.github.io",
+    "ADDITIONAL_APP_ORIGIN": "https://iconnect-c247b.web.app",
     "FIREBASE_PROJECT_ID": "iconnect-c247b",
     "FIREBASE_DATABASE_URL": "https://iconnect-c247b-default-rtdb.asia-southeast1.firebasedatabase.app"
   },
   "ratelimits": [
     { "name": "SOURCE_LIMIT", "namespace_id": "4101", "simple": { "limit": 25, "period": 60 } },
-    { "name": "MEMBER_LIMIT", "namespace_id": "4102", "simple": { "limit": 6, "period": 60 } }
+    { "name": "MEMBER_LIMIT", "namespace_id": "4102", "simple": { "limit": 6, "period": 60 } },
+    { "name": "SFU_SOURCE_LIMIT", "namespace_id": "4103", "simple": { "limit": 240, "period": 60 } },
+    { "name": "SFU_MEMBER_LIMIT", "namespace_id": "4104", "simple": { "limit": 80, "period": 60 } }
   ]
 }

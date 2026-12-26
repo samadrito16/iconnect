@@ -67,7 +67,7 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   }, [copy])
 
   const elapsed = formatMeetingDuration(elapsedSeconds)
-  const statusMessage = notice ?? (ready ? undefined : stage)
+  const statusMessage = notice ?? (view.sfuRetrying ? 'Reconnecting to Cloudflare media…' : ready ? undefined : stage)
   const hasScreen = Boolean(presenter || view.screen)
   const pinLayout = Boolean(pinnedMember && !hasScreen)
   const solo = members.length <= 1

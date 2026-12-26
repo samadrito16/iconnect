@@ -33,8 +33,8 @@ if (!/\.(firebaseio\.com|firebasedatabase\.app)$/.test(database.hostname) || dat
 database.protocol = 'wss:'
 firebase.databaseURL = database.href
 const webInviteUrl = config.webInviteUrl ? httpsUrl(config.webInviteUrl, 'webInviteUrl').href : ''
-const turnEndpoint = config.turnEndpoint ? httpsUrl(config.turnEndpoint, 'turnEndpoint').href : ''
-if (turnEndpoint && new URL(turnEndpoint).pathname !== '/turn-credentials') {
+const turnEndpoint = httpsUrl(config.turnEndpoint, 'turnEndpoint').href
+if (new URL(turnEndpoint).pathname !== '/turn-credentials') {
   throw new Error('Set turnEndpoint to the Worker /turn-credentials URL.')
 }
 

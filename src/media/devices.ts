@@ -99,9 +99,11 @@ function isMacOS(env: ScreenEnvironment) {
 
 /** Pick 16:10 1080p capture bounds on macOS non-16:9 displays, or 1080p otherwise. */
 export function screenConstraints(env?: ScreenEnvironment, settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
-  const frameRate = settings.screenFps === 'auto' ? { ideal: 60, max: 60 } : fpsConstraint(settings.screenFps)
-  if (settings.screenResolution !== 'auto') {
-    // Capture at full source size; fixed output presets scale cleanly at the RTP sender.
+  const frameRate = settings.screenFps === 'auto'
+    ? (settings.screenPriority === 'text' ? { ideal: 30, max: 30 } : { ideal: 60, max: 60 })
+    : fpsConstraint(settings.screenFps)
+  if (settings.screenResolution !== 'auto' || settings.screenPriority === 'text') {
+    // Capture at full source size; fixed/text-clarity presets scale cleanly at the RTP sender.
     return { frameRate, resizeMode: { ideal: 'none' } } as MediaTrackConstraints & { resizeMode: { ideal: 'none' } }
   }
   const current: ScreenEnvironment = env ?? {

@@ -1,6 +1,6 @@
 export const seats = ['1', '2', '3', '4'] as const
 export type Seat = (typeof seats)[number]
-export type Member = { uid: string; name: string; camera: boolean; mic: boolean }
+export type Member = { uid: string; name: string; camera: boolean; mic: boolean; mediaTransport?: 'sfu' }
 export type Roster = Partial<Record<Seat, Member>>
 export type Presenter = { uid: string; seat: Seat; shareId: string }
 

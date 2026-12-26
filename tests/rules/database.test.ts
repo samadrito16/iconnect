@@ -5,7 +5,7 @@ import { get, goOffline, onDisconnect, ref, remove, set, update } from 'firebase
 
 let env: RulesTestEnvironment
 const room = 'rooms/' + 'a'.repeat(32)
-const member = (uid: string) => ({ uid, name: uid, camera: true, mic: true })
+const member = (uid: string) => ({ uid, name: uid, camera: true, mic: true, mediaTransport: 'sfu' })
 const db = (uid: string) => env.authenticatedContext(uid).database()
 const signal = { kind: 'candidate', generation: 'b'.repeat(32), body: '{"candidate":"sample"}' }
 const message = room + '/signals/alex/bryn/' + 's'.repeat(20)
@@ -98,4 +98,25 @@ it('releases presence and presentation when a connection goes offline', async ()
   goOffline(alex)
   await expect.poll(async () => (await get(ref(bryn, `${room}/seats/1`))).exists()).toBe(false)
   await expect.poll(async () => (await get(ref(bryn, `${room}/presenter`))).exists()).toBe(false)
+})
+
+it('requires SFU seats in every room without provisioning and lets legacy seats drain', async () => {
+  const alex = db('alex')
+  const seat = ref(alex, `${room}/seats/1`)
+  await assertFails(set(seat, { uid: 'alex', name: 'alex', camera: true, mic: true }))
+  await assertFails(set(ref(alex, `${room}/mediaTransport`), 'sfu'))
+  await assertSucceeds(set(seat, member('alex')))
+  await assertFails(update(seat, { mediaTransport: null }))
+  await assertFails(update(seat, { mediaTransport: 'mesh' }))
+  await assertSucceeds(update(seat, { mic: false }))
+  await assertSucceeds(remove(seat))
+
+  await env.withSecurityRulesDisabled(context => set(ref(context.database(), `${room}/seats/1`), {
+    uid: 'alex', name: 'alex', camera: true, mic: true,
+  }))
+  await assertSucceeds(update(seat, { mic: false }))
+  await assertFails(set(ref(db('bryn'), `${room}/seats/2`), member('bryn')))
+  await assertFails(set(ref(db('bryn'), `${room}/seats/2`), { uid: 'bryn', name: 'bryn', camera: true, mic: true }))
+  await assertSucceeds(remove(seat))
+  await assertSucceeds(set(ref(db('bryn'), `${room}/seats/2`), member('bryn')))
 })

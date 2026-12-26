@@ -1,4 +1,5 @@
 import { signInAnonymously } from 'firebase/auth'
+import { emulator } from '../config'
 import {
   get, onDisconnect, onValue, ref, remove, set, update,
   type DatabaseReference, type OnDisconnect,
@@ -41,6 +42,8 @@ export class RoomConnection {
   private presenterRef?: DatabaseReference
   private uid = ''
   seat?: Seat
+  // Emulator calls use local peer connections without external services.
+  readonly usesSfu = !emulator
 
   constructor(readonly roomId: string) {}
 
@@ -61,7 +64,11 @@ export class RoomConnection {
     })
     this.ensureOpen()
 
-    const roster = (await get(this.at('seats'))).val() as Roster | null
+    const rosterSnapshot = await get(this.at('seats'))
+    const roster = rosterSnapshot.val() as Roster | null
+    if (roster && seats.some(seat => roster[seat] && roster[seat]?.mediaTransport !== 'sfu')) {
+      throw new Error('This room is using an older app version. Ask everyone to leave and rejoin with the updated app.')
+    }
     const outgoing = this.at(`signals/${this.uid}`)
     await this.arm(outgoing)
     for (const seat of seats) {
@@ -69,7 +76,7 @@ export class RoomConnection {
       const place = this.at(`seats/${seat}`)
       try {
         await this.arm(place)
-        await set(place, { ...member, uid: this.uid })
+        await set(place, { ...member, uid: this.uid, mediaTransport: 'sfu' })
         this.ensureOpen()
         this.seat = seat
         this.seatRef = place

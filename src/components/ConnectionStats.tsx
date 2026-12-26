@@ -16,7 +16,8 @@ export function ConnectionStats({ members, peers, retry }: {
       return <section key={uid} className="stats-peer" aria-label={`Connection to ${name}`}>
         <h2>{name}</h2>
         <dl className="stats-metrics">
-          <div><dt>Route</dt><dd>{stats?.route ?? unavailable}</dd></div>
+          <div><dt>Route</dt><dd>{peer?.transport === 'sfu'
+            ? `Cloudflare SFU${stats?.route ? ` · ${stats.route}` : ''}` : stats?.route ?? unavailable}</dd></div>
           {stats?.relayTransport && <div><dt>TURN transport</dt><dd>{stats.relayTransport}</dd></div>}
           <div><dt>RTT</dt><dd>{stats?.rtt === undefined ? unavailable : `${Math.round(stats.rtt)} ms`}</dd></div>
           <div><dt>Local upload estimate</dt><dd>{stats?.availableMbps === undefined ? unavailable : `${stats.availableMbps.toFixed(2)} Mbps`}</dd></div>
@@ -28,7 +29,7 @@ export function ConnectionStats({ members, peers, retry }: {
         {peer?.screenFpsCap && <p>Screen text mode is targeting up to {peer.screenFpsCap} fps while bandwidth is limited.</p>}
         {!stats?.video.length && <p>Waiting for video stats.</p>}
         {stats?.video.map(video => <div className="stats-stream" key={video.id}>
-          <h3>{video.direction} {roleLabels[video.role ?? ''] ?? 'video'}</h3>
+          <h3>{video.direction} {roleLabels[video.role ?? ''] ?? 'video'}{peer?.transport === 'sfu' && video.direction === 'Sent' ? ' to SFU' : ''}</h3>
           <dl className="stats-metrics">
             {video.capture && <div><dt>Capture</dt><dd>
               {video.capture.width && video.capture.height ? `${video.capture.width} × ${video.capture.height}` : unavailable}

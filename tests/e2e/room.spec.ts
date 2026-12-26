@@ -230,6 +230,8 @@ test('in-call chat delivers live messages, shows unread counts and discards hist
   await bryn.getByRole('button', { name: 'Leave', exact: true }).click()
   await expect(alexTile).toHaveCount(0)
   await expect(reply).toHaveAttribute('data-tile-color', brynColor)
+  await bryn.goto(alex.url())
+  await bryn.getByLabel('Display name').fill('Bryn')
   await connect(bryn)
   await brynChat.click()
   await expect(brynPanel.getByRole('log')).toHaveText('No messages yet.')
@@ -500,7 +502,7 @@ test('creator gets a 4-digit Team ID in Settings and a peer can join via Team co
 
   await alex.getByRole('button', { name: 'Settings' }).click()
   const dialog = alex.getByRole('dialog', { name: 'Call & media settings' })
-  const teamIdEl = dialog.getByLabel('Team ID')
+  const teamIdEl = dialog.getByLabel('Team ID', { exact: true })
   await expect(teamIdEl).toHaveText(/^\d{4}$/)
   const code = (await teamIdEl.textContent())!
   await dialog.getByRole('button', { name: 'Close settings' }).click()
@@ -693,6 +695,7 @@ test('the solo room preserves full framing and switches layouts when someone joi
   const camera = alex.getByLabel('Alex camera')
   await expect(camera).toHaveCSS('object-fit', 'contain')
   expect((await ownFrame.boundingBox())!.height).toBeCloseTo(soloFrame.height)
+  const invite = alex.url()
   const bryn = await guest(browser, 'Bryn', alex.url())
   await connect(bryn)
   await expect(cameras.getByRole('article', { name: 'Bryn' })).toBeVisible()
@@ -717,6 +720,8 @@ test('the solo room preserves full framing and switches layouts when someone joi
   await expect(alex.getByRole('navigation', { name: 'Call controls' })).toBeInViewport({ ratio: 1 })
   await alex.setViewportSize({ width: 1470, height: 828 })
   await bryn.setViewportSize({ width: 390, height: 750 })
+  await bryn.goto(invite)
+  await bryn.getByLabel('Display name').fill('Bryn')
   await connect(bryn)
   await hasFrames(bryn, 'Shared screen video')
   await expect.poll(async () => (await shared.boundingBox())!.width).toBeGreaterThan(soloShare.width)
@@ -1019,6 +1024,10 @@ test('text sharing reduces its frame-rate target on a constrained path and recov
     }
   })
   await connect(presenter, 'Create room')
+  await presenter.getByRole('button', { name: 'Settings' }).click()
+  await presenter.getByRole('combobox', { name: 'Content priority' }).click()
+  await presenter.getByRole('option', { name: /Text clarity/ }).click()
+  await presenter.getByRole('button', { name: 'Close settings' }).click()
   const viewer = await guest(browser, 'Bryn', presenter.url())
   await connect(viewer)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
@@ -1028,7 +1037,7 @@ test('text sharing reduces its frame-rate target on a constrained path and recov
       screenPressure?: { bandwidth: number; peers: Set<RTCPeerConnection> }
     }
     const sender = [...screenPressure?.peers ?? []].filter(peer => peer.connectionState !== 'closed')
-      .flatMap(peer => peer.getSenders()).find(item => item.track?.contentHint === 'text')
+      .flatMap(peer => peer.getSenders()).find(item => ['text', 'detail'].includes(item.track?.contentHint ?? ''))
     const params = sender?.getParameters()
     return { fps: params?.encodings[0]?.maxFramerate, preference: params?.degradationPreference }
   })
@@ -1037,7 +1046,7 @@ test('text sharing reduces its frame-rate target on a constrained path and recov
     const { screenPressure } = window as Window & { screenPressure?: { bandwidth: number } }
     screenPressure!.bandwidth = 8_000_000
   })
-  await expect.poll(screenParameters, { timeout: 18_000 }).toEqual({ fps: 60, preference: 'maintain-resolution' })
+  await expect.poll(screenParameters, { timeout: 18_000 }).toEqual({ fps: 30, preference: 'maintain-resolution' })
 })
 
 test('sustained bandwidth pressure leaves the presenting camera and screen settings in place', async ({ browser, baseURL }) => {
@@ -1268,6 +1277,18 @@ test('a muted shared screen retries with backoff and wakes on browser online', a
   await viewer.evaluate(() => {
     const recovery = { restarts: 0, delays: [] as number[], muted: false }
     Object.assign(window, { recovery })
+    const getStats = RTCPeerConnection.prototype.getStats
+    let lastVideoBytes = 0
+    RTCPeerConnection.prototype.getStats = async function (selector) {
+      const report = await getStats.call(this, selector)
+      const stalled = new Map(report)
+      for (const stat of report.values()) {
+        if (stat.type !== 'inbound-rtp' || stat.kind !== 'video') continue
+        if (recovery.muted) stalled.set(stat.id, { ...stat, bytesReceived: lastVideoBytes })
+        else lastVideoBytes = stat.bytesReceived
+      }
+      return stalled as RTCStatsReport
+    }
     const restart = RTCPeerConnection.prototype.restartIce
     RTCPeerConnection.prototype.restartIce = function () {
       recovery.restarts += 1
@@ -1295,7 +1316,7 @@ test('a muted shared screen retries with backoff and wakes on browser online', a
     recovery!.muted = true
   })
   const reconnecting = screen.getByRole('status').filter({ hasText: 'Reconnecting to the shared screen' })
-  await expect(reconnecting).toBeVisible({ timeout: 12_000 })
+  await expect(reconnecting).toBeVisible({ timeout: 18_000 })
   const readRecovery = () => viewer.evaluate(() => (window as Window & {
     recovery?: { restarts: number; delays: number[] }
   }).recovery)

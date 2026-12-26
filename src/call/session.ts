@@ -5,6 +5,7 @@ import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
+import { SfuMedia } from '../webrtc/sfu'
 import { linkPreviewEndpoint } from '../config'
 import {
   decodeChatMessage, decodeChatPreview, decodeFileChunk, decodeFileControl,
@@ -25,6 +26,7 @@ export type CallView = {
   messages: ChatMessage[]
   receivedChatCount: number
   notice?: string
+  sfuRetrying?: boolean
 }
 
 export const initialView = (): CallView => ({
@@ -35,6 +37,8 @@ export class CallSession {
   private view = initialView()
   private room?: RoomConnection
   private peers = new Map<string, Peer>()
+  private sfu?: SfuMedia
+  private sfuRelay?: RelayCredentials
   private messageIds = new Set<string>()
   private incomingFiles = new Map<string, { header: FileStartMessage; chunks: Uint8Array<ArrayBuffer>[]; receivedBytes: number }>()
   private objectUrls: string[] = []
@@ -52,6 +56,7 @@ export class CallSession {
       void this.connect()
     }
     for (const peer of this.peers.values()) peer.retry(false)
+    this.sfu?.retry()
   }
 
   constructor(
@@ -74,9 +79,12 @@ export class CallSession {
         previous.autoGainControl !== settings.autoGainControl) {
       this.updateMicrophone()
     }
-    if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps) {
+    if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps ||
+        (settings.screenResolution === 'auto' && (previous.screenPriority === 'text') !== (settings.screenPriority === 'text'))) {
       const screen = this.view.screen
-      const needsCaptureChange = previous.screenFps !== settings.screenFps || settings.screenResolution === 'native'
+      const needsCaptureChange = previous.screenFps !== settings.screenFps ||
+        settings.screenResolution === 'native' ||
+        (settings.screenResolution === 'auto' && settings.screenPriority === 'text')
       void applyTrackConstraints(screen, settings, 'screen').then(applied => {
         if (!applied && needsCaptureChange && !this.closed && screen && this.view.screen === screen && this.settings === settings) {
           this.update({ notice: 'Your browser could not change screen capture settings. Stop sharing and start again to apply them.' })
@@ -89,6 +97,7 @@ export class CallSession {
       }
     }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
+    this.sfu?.setSettings(settings, this.isPresenting())
   }
 
   private updateMicrophone() {
@@ -156,6 +165,16 @@ export class CallSession {
         }
       }
       this.retries = 0
+      if (room.usesSfu) {
+        const relay = new RelayCredentials(room)
+        const media = new SfuMedia(room, relay, this.settings, (peers, sfuRetrying) => {
+          if (this.sfu === media && this.room === joiningRoom) this.update({ peers, sfuRetrying })
+        })
+        this.sfu = media
+        this.sfuRelay = relay
+        media.setTracks(this.outgoing())
+        media.start()
+      }
       this.update({ uid, presenter, stage: 'In call', notice })
       room.watch(roster => {
         if (this.room === joiningRoom && !this.closed) this.setRoster(roster, joiningRoom)
@@ -168,7 +187,7 @@ export class CallSession {
         if (this.room === joiningRoom && !this.closed && teamCode) this.update({ teamCode })
       }).catch(() => {})
     } catch (error) {
-      room?.close()
+      void room?.leave()
       if (this.closed || this.room !== room) return
       this.room = undefined
       if (!(error instanceof RoomFull) && (this.view.stage === 'Reconnecting' || !navigator.onLine)) {
@@ -181,7 +200,7 @@ export class CallSession {
       stopTracks(this.view.screen)
       this.update({
         stage: 'Disconnected', screen: undefined,
-        notice: error instanceof RoomFull ? error.message :
+        notice: error instanceof RoomFull || room?.usesSfu ? (error as Error).message :
           'Couldn’t join the room. Check your internet connection and Firebase configuration.',
       })
     } finally {
@@ -196,7 +215,10 @@ export class CallSession {
     void this.connect()
   }
 
-  retryPeer(uid: string) { this.peers.get(uid)?.retry() }
+  retryPeer(uid: string) {
+    this.peers.get(uid)?.retry()
+    this.sfu?.retry()
+  }
 
   sendChat(text: string): boolean {
     const trimmed = text.trim()
@@ -455,6 +477,7 @@ export class CallSession {
   private setRoster(roster: Roster, room: RoomConnection) {
     const ids = new Set(seats.map(seat => roster[seat]?.uid).filter(Boolean))
     const viewerCount = ids.size - Number(ids.has(this.view.uid))
+    this.sfu?.setRoster([...ids].filter((uid): uid is string => Boolean(uid && uid !== this.view.uid)))
     const views = { ...this.view.peers }
     for (const [uid, peer] of this.peers) {
       if (ids.has(uid)) continue
@@ -481,16 +504,17 @@ export class CallSession {
 
   private createPeer(uid: string, room: RoomConnection, viewerCount: number) {
     const attempts = this.peerRebuilds.get(uid) ?? 0
-    const peer = new Peer(room, this.view.uid, uid, new RelayCredentials(room), view => {
+    const peer = new Peer(room, this.view.uid, uid, this.sfuRelay ?? new RelayCredentials(room), view => {
       if (this.peers.get(uid) !== peer) return
       if (view.status === 'Connected') this.peerRebuilds.delete(uid)
+      if (this.sfu) return
       this.update({ peers: { ...this.view.peers, [uid]: view } })
     }, this.settings, () => {
       if (this.closed || this.room !== room || this.peers.get(uid) !== peer) return
       peer.close()
       this.peers.delete(uid)
       this.peerRebuilds.set(uid, attempts + 1)
-      this.update({ peers: { ...this.view.peers, [uid]: {
+      if (!this.sfu) this.update({ peers: { ...this.view.peers, [uid]: {
         status: 'Reconnecting', tracks: {}, stats: { video: [] },
       } } })
       this.createPeer(uid, room, this.peers.size + 1)
@@ -498,11 +522,11 @@ export class CallSession {
       if (this.peers.get(uid) === peer) this.receiveChat(uid, raw)
     }, data => {
       if (this.peers.get(uid) === peer) this.receiveMedia(uid, data)
-    })
+    }, Boolean(this.sfuRelay))
     this.peers.set(uid, peer)
     peer.setViewerCount(viewerCount)
     peer.setPresenting(this.isPresenting())
-    peer.setTracks(this.outgoing())
+    if (!this.sfu) peer.setTracks(this.outgoing())
     peer.start()
   }
 
@@ -541,7 +565,8 @@ export class CallSession {
 
   private refreshOutgoing() {
     const tracks = this.outgoing()
-    for (const peer of this.peers.values()) peer.setTracks(tracks)
+    if (this.sfu) this.sfu.setTracks(tracks)
+    else for (const peer of this.peers.values()) peer.setTracks(tracks)
   }
 
   private disconnected(room: RoomConnection) {
@@ -563,6 +588,10 @@ export class CallSession {
   }
 
   private clearPeers() {
+    this.sfu?.close()
+    this.sfu = undefined
+    this.sfuRelay?.close()
+    this.sfuRelay = undefined
     this.peers.forEach(peer => peer.close())
     this.peers.clear()
     this.peerRebuilds.clear()
@@ -572,6 +601,7 @@ export class CallSession {
     if (this.closed) return
     this.view = { ...this.view, ...changes }
     const presenting = this.isPresenting()
+    this.sfu?.setSettings(this.settings, presenting)
     for (const peer of this.peers.values()) peer.setPresenting(presenting)
     this.change(this.view)
   }
