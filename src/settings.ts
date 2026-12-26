@@ -1,7 +1,8 @@
 export type ScreenResolution = 'auto' | 'native' | '720p' | '1080p' | '1440p' | 'macbook' | '4k'
 export type CameraResolution = '480p' | '720p' | '1080p'
 export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
-export type FpsLimit = 'auto' | 15 | 30 | 60
+export type CameraFps = 30 | 60
+export type ScreenFps = 'auto' | CameraFps
 export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
 export type AudioQuality = 'voice' | 'music'
 export type ScreenPriority = 'balanced' | 'text' | 'motion'
@@ -10,11 +11,11 @@ export type AppTheme = 'ice-blue' | 'warm'
 export type CallSettings = {
   theme: AppTheme
   screenResolution: ScreenResolution
-  screenFps: FpsLimit
+  screenFps: ScreenFps
   screenPriority: ScreenPriority
   screenBitrate: 3_500_000 | 6_000_000 | 10_000_000 | 15_000_000 | 20_000_000 | 30_000_000
   cameraResolution: CameraResolution
-  cameraFps: FpsLimit
+  cameraFps: CameraFps
   cameraBitrate: 1_000_000 | 2_500_000 | 5_000_000 | 10_000_000
   presentingCameraHeight: PresentingCameraHeight
   videoCodec: VideoCodecPreference
@@ -30,9 +31,9 @@ export const DEFAULT_SETTINGS: CallSettings = {
   screenResolution: 'auto',
   screenFps: 'auto',
   screenPriority: 'balanced',
-  screenBitrate: 20_000_000,
+  screenBitrate: 15_000_000,
   cameraResolution: '1080p',
-  cameraFps: 'auto',
+  cameraFps: 30,
   cameraBitrate: 5_000_000,
   presentingCameraHeight: 480,
   videoCodec: 'auto',
@@ -61,7 +62,8 @@ export function screenTargetSize(resolution: ScreenResolution) {
 }
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
 const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
-const fpsLimits: readonly FpsLimit[] = ['auto', 15, 30, 60]
+const cameraFrameRates = [30, 60] as const
+const screenFrameRates = ['auto', ...cameraFrameRates] as const
 const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000, 20_000_000, 30_000_000] as const
 const cameraBitrates = [1_000_000, 2_500_000, 5_000_000, 10_000_000] as const
 const videoCodecs: readonly VideoCodecPreference[] = ['auto', 'H264', 'VP9', 'AV1']
@@ -93,11 +95,11 @@ export function sanitizeSettings(raw: unknown): CallSettings {
   return {
     theme: pick(input.theme, themes, DEFAULT_SETTINGS.theme),
     screenResolution: pick(input.screenResolution, screenResolutions, DEFAULT_SETTINGS.screenResolution),
-    screenFps: pick(input.screenFps, fpsLimits, DEFAULT_SETTINGS.screenFps),
+    screenFps: pick(input.screenFps === 15 ? 30 : input.screenFps, screenFrameRates, DEFAULT_SETTINGS.screenFps),
     screenPriority: pick(input.screenPriority, ['balanced', 'text', 'motion'] as const, DEFAULT_SETTINGS.screenPriority),
     screenBitrate: pick(input.screenBitrate, screenBitrates, DEFAULT_SETTINGS.screenBitrate),
     cameraResolution: pick(input.cameraResolution, cameraResolutions, DEFAULT_SETTINGS.cameraResolution),
-    cameraFps: pick(input.cameraFps, fpsLimits, DEFAULT_SETTINGS.cameraFps),
+    cameraFps: pick(input.cameraFps, cameraFrameRates, DEFAULT_SETTINGS.cameraFps),
     cameraBitrate: pick(input.cameraBitrate, cameraBitrates, DEFAULT_SETTINGS.cameraBitrate),
     presentingCameraHeight: pick(input.presentingCameraHeight, presentingHeights, DEFAULT_SETTINGS.presentingCameraHeight),
     videoCodec: pick(input.videoCodec, videoCodecs, DEFAULT_SETTINGS.videoCodec),

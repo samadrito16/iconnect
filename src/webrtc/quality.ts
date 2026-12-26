@@ -145,16 +145,12 @@ function cameraBitrateCap(settings: CallSettings, presenting: boolean) {
   return Math.min(settings.cameraBitrate, presentingCap ?? settings.cameraBitrate)
 }
 
-export function videoBitrates(
-  settings: CallSettings, viewerCount: number, presenting: boolean,
-  { camera, screen }: { camera: boolean; screen: boolean },
-) {
+export function videoBitrates(settings: CallSettings, viewerCount: number, presenting: boolean) {
   const viewers = Math.max(1, viewerCount)
-  const cameraCap = cameraBitrateCap(settings, presenting)
-  // Preserve at least half of the share budget for the screen, even at full camera quality.
-  const cameraBudget = screen ? Math.min(cameraCap, Math.floor(settings.screenBitrate / 2)) : cameraCap
-  const screenBudget = settings.screenBitrate - (screen && camera ? cameraBudget : 0)
-  return { camera: Math.floor(cameraBudget / viewers), screen: Math.floor(screenBudget / viewers) }
+  return {
+    camera: Math.floor(cameraBitrateCap(settings, presenting) / viewers),
+    screen: Math.floor(settings.screenBitrate / viewers),
+  }
 }
 
 export async function tuneSender(

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type CallSettings, type CameraResolution, type FpsLimit } from '../settings'
+import { DEFAULT_SETTINGS, type CallSettings, type CameraFps, type CameraResolution } from '../settings'
 
 const cameraSizes: Record<CameraResolution, { width: number; height: number }> = {
   '480p': { width: 854, height: 480 },
@@ -6,8 +6,8 @@ const cameraSizes: Record<CameraResolution, { width: number; height: number }> =
   '1080p': { width: 1920, height: 1080 },
 }
 
-function fpsConstraint(fps: FpsLimit) {
-  return fps === 'auto' ? { ideal: 30, max: 60 } : { ideal: fps, max: fps }
+function fpsConstraint(fps: CameraFps) {
+  return { ideal: fps, max: fps }
 }
 
 export function cameraConstraintsFor(settings: CallSettings = DEFAULT_SETTINGS): MediaTrackConstraints {
@@ -31,6 +31,34 @@ export function captureInput(kind: 'video' | 'audio', deviceId?: string, setting
   return navigator.mediaDevices.getUserMedia({
     [kind]: { ...options, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) },
   })
+}
+
+export function microphoneMatchesSettings(track: MediaStreamTrack, settings: CallSettings) {
+  const actual = track.getSettings()
+  return (['echoCancellation', 'noiseSuppression', 'autoGainControl'] as const).every(key =>
+    actual[key] === undefined || Boolean(actual[key]) === settings[key],
+  )
+}
+
+export async function restartMicrophone(track: MediaStreamTrack, settings: CallSettings, isCurrent: () => boolean) {
+  const previous = track.getSettings()
+  // Chrome can reuse the old capture's processing when the same device is still open.
+  track.stop()
+  const capture = (next: CallSettings) => captureInput('audio', previous.deviceId, next)
+    .catch(() => undefined)
+  const stream = await capture(settings)
+  const [replacement] = stream?.getAudioTracks() ?? []
+  if (replacement && microphoneMatchesSettings(replacement, settings)) return { replacement, applied: true }
+  stopTracks(stream)
+  if (!isCurrent()) return { applied: false }
+
+  const restored = await capture({
+    ...settings,
+    echoCancellation: Boolean(previous.echoCancellation ?? settings.echoCancellation),
+    noiseSuppression: previous.noiseSuppression ?? settings.noiseSuppression,
+    autoGainControl: previous.autoGainControl ?? settings.autoGainControl,
+  })
+  return { replacement: restored?.getAudioTracks()[0], applied: false }
 }
 
 export const standardScreenConstraints: MediaTrackConstraints = {
@@ -109,15 +137,11 @@ export async function captureScreen(settings: CallSettings = DEFAULT_SETTINGS) {
 export function applyTrackConstraints(
   stream: MediaStream | undefined,
   settings: CallSettings,
-  kind: 'camera' | 'mic' | 'screen',
+  kind: 'camera' | 'screen',
 ) {
   if (!stream) return Promise.resolve(true)
-  const tracks = kind === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks()
-  const constraints = kind === 'mic'
-    ? micConstraintsFor(settings)
-    : kind === 'camera'
-      ? cameraConstraintsFor(settings)
-      : screenConstraints(undefined, settings)
+  const tracks = stream.getVideoTracks()
+  const constraints = kind === 'camera' ? cameraConstraintsFor(settings) : screenConstraints(undefined, settings)
   return Promise.all(tracks.filter(track => track.readyState === 'live').map(async track => {
     if (kind === 'screen') applyScreenContentHint(track, settings)
     if (typeof track.applyConstraints !== 'function') return false

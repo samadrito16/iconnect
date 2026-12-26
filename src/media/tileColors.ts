@@ -26,3 +26,11 @@ export function assignTileColors(uids: readonly string[]): Record<string, TileCo
   }
   return assigned
 }
+import { seats, type Roster } from '../room'
+
+
+export function roomTileColors(roster: Roster, localUid: string) {
+  const uids = seats.flatMap(seat => roster[seat]?.uid ?? [])
+  if (localUid && !uids.includes(localUid)) uids.unshift(localUid)
+  return assignTileColors(uids)
+}

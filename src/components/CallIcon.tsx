@@ -1,4 +1,4 @@
-export type CallIconName = 'mic' | 'mic-off' | 'camera' | 'camera-off' | 'share' | 'stop-share' | 'leave'
+export type CallIconName = 'mic' | 'mic-off' | 'camera' | 'camera-off' | 'chat' | 'share' | 'stop-share' | 'leave'
 
 export function CallIcon({ name }: { name: CallIconName }) {
   const off = name === 'mic-off' || name === 'camera-off'
@@ -16,6 +16,10 @@ export function CallIcon({ name }: { name: CallIconName }) {
     {off && <>
       <path d="m4 4 20 20" className="glyph-cutout glyph-slash" />
       <path d="m4 4 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </>}
+    {name === 'chat' && <>
+      <path d="M7 4h14a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4H12l-5 4v-4a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4Z" />
+      <path d="M8 10.5h12M8 14.5h8" className="glyph-cutout" />
     </>}
     {(name === 'share' || name === 'stop-share') && <>
       <rect x="3" y="6" width="22" height="15" rx="3" />

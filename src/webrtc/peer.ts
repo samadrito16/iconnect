@@ -1,4 +1,5 @@
 import { stun } from '../config'
+import { CHAT_CHANNEL_LABEL } from '../call/chat'
 import { newRoom } from '../room'
 import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../firebase/signals'
 import type { RoomConnection } from '../firebase/room'
@@ -18,6 +19,7 @@ export type MediaTracks = Partial<Record<MediaRole, MediaStreamTrack>>
 export class Peer {
   private pc: RTCPeerConnection
   private channel: ReturnType<typeof pairSignals>
+  private chatChannel?: RTCDataChannel
   private unsubscribe: () => void
   private polite: boolean
   private closed = false
@@ -54,6 +56,7 @@ export class Peer {
     room: RoomConnection, local: string, remote: string, private relay: RelayCredentials,
     private changed: (view: PeerView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
     private replaceStalled?: () => void, private initialRetryDelay = 5_000,
+    private onChat?: (raw: string) => void,
   ) {
     this.screenRate = initialScreenRate(settings)
     const initialIce = stun
@@ -64,6 +67,9 @@ export class Peer {
     })
     this.channel = pairSignals(room, local, remote)
     this.polite = local.localeCompare(remote, 'en') > 0
+    this.pc.ondatachannel = ({ channel }) => {
+      if (channel.label === CHAT_CHANNEL_LABEL) this.attachChat(channel)
+    }
     this.unsubscribe = this.channel.watch(signal => this.queue(() => this.receive(signal)), () => this.connectionError())
     this.pc.onnegotiationneeded = () => this.queue(async () => {
       if (this.pc.signalingState !== 'stable') return
@@ -101,9 +107,7 @@ export class Peer {
 
   setTracks(tracks: MediaTracks) {
     this.queue(async () => {
-      const bitrates = videoBitrates(this.settings, this.viewerCount, this.presenting, {
-        camera: Boolean(tracks.camera), screen: Boolean(tracks.screen),
-      })
+      const bitrates = videoBitrates(this.settings, this.viewerCount, this.presenting)
       let videoChanged = false
       for (const role of ['camera', 'mic', 'screen', 'screenAudio'] as const) {
         const desired = tracks[role]
@@ -151,8 +155,34 @@ export class Peer {
   // An empty-media participant still needs an offer to receive remote tracks.
   start() {
     this.queue(() => {
-      if (!this.polite) this.pc.createDataChannel('connection')
+      if (this.polite) return
+      this.pc.createDataChannel('connection')
+      this.attachChat(this.pc.createDataChannel(CHAT_CHANNEL_LABEL, { ordered: true }))
     })
+  }
+
+  sendChat(raw: string): boolean {
+    if (this.closed || this.chatChannel?.readyState !== 'open') return false
+    try {
+      this.chatChannel.send(raw)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private attachChat(channel: RTCDataChannel) {
+    if (this.closed || this.chatChannel) {
+      channel.close()
+      return
+    }
+    this.chatChannel = channel
+    channel.onmessage = ({ data }) => {
+      if (this.chatChannel === channel && typeof data === 'string') this.onChat?.(data)
+    }
+    channel.onclose = () => {
+      if (this.chatChannel === channel) this.chatChannel = undefined
+    }
   }
 
   setPresenting(presenting: boolean) {
@@ -253,6 +283,7 @@ export class Peer {
     clearInterval(this.samples)
     clearInterval(this.renew)
     this.relay.close()
+    this.chatChannel = undefined
     this.pc.close()
   }
 
@@ -399,9 +430,7 @@ export class Peer {
   }
 
   private async configureVideoSenders(roles: ReadonlyArray<'camera' | 'screen'> = ['camera', 'screen']) {
-    const bitrates = videoBitrates(this.settings, this.viewerCount, this.presenting, {
-      camera: this.senders.has('camera'), screen: this.senders.has('screen'),
-    })
+    const bitrates = videoBitrates(this.settings, this.viewerCount, this.presenting)
     await Promise.all(roles.map(role => {
       const sender = this.senders.get(role)?.sender
       return sender ? tuneSender(sender, role, this.presenting, this.settings, this.screenRate.fps, bitrates[role]) : undefined

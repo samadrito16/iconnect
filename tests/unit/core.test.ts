@@ -155,24 +155,19 @@ describe('sender quality tuning', () => {
     await tuneSender(sender, 'screen')
     expect(applied.map(({ encodings, degradationPreference }) => ({ encodings, degradationPreference }))).toEqual([
       { encodings: [{ maxBitrate: 5_000_000, priority: 'low' }], degradationPreference: 'balanced' },
-      { encodings: [{ maxBitrate: 20_000_000, priority: 'high', maxFramerate: 60 }], degradationPreference: 'balanced' },
+      { encodings: [{ maxBitrate: 15_000_000, priority: 'high', maxFramerate: 60 }], degradationPreference: 'balanced' },
     ])
   })
 
-  it('splits the total video budget among viewers and reserves part of the share for camera', () => {
-    const cameraOnly = { camera: true, screen: false }
-    expect(videoBitrates(DEFAULT_SETTINGS, 1, false, cameraOnly).camera).toBe(5_000_000)
-    expect(videoBitrates(DEFAULT_SETTINGS, 3, false, cameraOnly).camera).toBe(1_666_666)
-    expect(videoBitrates(DEFAULT_SETTINGS, 3, true, cameraOnly).camera).toBe(333_333)
-    expect(videoBitrates(DEFAULT_SETTINGS, 3, true, { camera: false, screen: true }).screen).toBe(6_666_666)
-
-    const cameraAndScreen = { camera: true, screen: true }
-    expect(videoBitrates(DEFAULT_SETTINGS, 1, true, cameraAndScreen)).toEqual({ camera: 1_000_000, screen: 19_000_000 })
-    expect(videoBitrates(DEFAULT_SETTINGS, 2, true, cameraAndScreen)).toEqual({ camera: 500_000, screen: 9_500_000 })
-    expect(videoBitrates(DEFAULT_SETTINGS, 3, true, cameraAndScreen)).toEqual({ camera: 333_333, screen: 6_333_333 })
+  it('splits independent camera and screen upload limits among viewers', () => {
+    expect(videoBitrates(DEFAULT_SETTINGS, 1, false).camera).toBe(5_000_000)
+    expect(videoBitrates(DEFAULT_SETTINGS, 3, false).camera).toBe(1_666_666)
+    expect(videoBitrates(DEFAULT_SETTINGS, 1, true)).toEqual({ camera: 1_000_000, screen: 15_000_000 })
+    expect(videoBitrates(DEFAULT_SETTINGS, 2, true)).toEqual({ camera: 500_000, screen: 7_500_000 })
+    expect(videoBitrates(DEFAULT_SETTINGS, 3, true)).toEqual({ camera: 333_333, screen: 5_000_000 })
 
     const fullCamera = { ...DEFAULT_SETTINGS, cameraBitrate: 10_000_000, screenBitrate: 3_500_000, presentingCameraHeight: 'full' } as const
-    expect(videoBitrates(fullCamera, 2, true, cameraAndScreen)).toEqual({ camera: 875_000, screen: 875_000 })
+    expect(videoBitrates(fullCamera, 2, true)).toEqual({ camera: 5_000_000, screen: 1_750_000 })
   })
 
   it('keeps the screen frame-rate target when full parameter tuning fails', async () => {
@@ -231,7 +226,7 @@ describe('sender quality tuning', () => {
     } as unknown as RTCRtpSender
     await tuneSender(screenSender, 'screen', true)
     expect(screenParams.encodings[0]).toEqual({
-      maxBitrate: 20_000_000, priority: 'high', maxFramerate: 60, scaleResolutionDownBy: 1600 / 1080,
+      maxBitrate: 15_000_000, priority: 'high', maxFramerate: 60, scaleResolutionDownBy: 1600 / 1080,
     })
     expect(screenParams.degradationPreference).toBe('balanced')
     await tuneSender(screenSender, 'screen', true, { ...DEFAULT_SETTINGS, screenPriority: 'text' })
@@ -321,6 +316,9 @@ describe('call settings and live constraints', () => {
     saveSettings(custom, storage)
     expect(store.get(SETTINGS_STORAGE_KEY)).toBeTruthy()
     expect(loadSettings(storage)).toEqual(custom)
+    store.set(SETTINGS_STORAGE_KEY, JSON.stringify({ ...custom, cameraFps: 'auto', screenFps: 15 }))
+    expect(loadSettings(storage)).toEqual({ ...custom, cameraFps: 30, screenFps: 30 })
+    expect(sanitizeSettings({ cameraFps: 15 }).cameraFps).toBe(30)
     store.set(SETTINGS_STORAGE_KEY, '{bad json')
     expect(loadSettings(storage)).toEqual(DEFAULT_SETTINGS)
 
@@ -388,12 +386,10 @@ describe('call settings and live constraints', () => {
     } as unknown as MediaStreamTrack
     const stream = {
       getVideoTracks: () => [liveTrack, endedTrack],
-      getAudioTracks: () => [liveTrack],
     } as unknown as MediaStream
 
-    applyTrackConstraints(stream, settings, 'camera')
-    applyTrackConstraints(stream, settings, 'mic')
-    expect(applied).toEqual([cameraConstraintsFor(settings), micConstraintsFor(settings)])
+    await applyTrackConstraints(stream, settings, 'camera')
+    expect(applied).toEqual([cameraConstraintsFor(settings)])
     expect(await applyTrackConstraints({ getVideoTracks: () => [cappedScreenTrack] } as unknown as MediaStream, settings, 'screen')).toBe(false)
     expect(await applyTrackConstraints(stream, settings, 'screen')).toBe(true)
   })

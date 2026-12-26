@@ -1,13 +1,14 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronDown, Clock, Copy, Users } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
+import { Check, ChevronDown, MailOpen, Users } from 'lucide-react'
 import { CameraTile } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
+import { ChatPanel } from '../components/ChatPanel'
 import { SharedScreen } from '../components/SharedScreen'
 import { ConnectionStats } from '../components/ConnectionStats'
 import { formatMeetingDuration } from '../call/duration'
 import type { CallSession, CallView } from '../call/session'
 import { useCallAudioContext } from '../media/speaking'
-import { assignTileColors } from '../media/tileColors'
+import { roomTileColors } from '../media/tileColors'
 import type { CallSettings } from '../settings'
 import { seats } from '../room'
 
@@ -17,18 +18,20 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
 }) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'manual'>('idle')
   const [statsOpen, setStatsOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(false)
+  const [readChatCount, setReadChatCount] = useState(0)
+  const chatButton = useRef<HTMLButtonElement>(null)
   const [pinnedUid, setPinnedUid] = useState<string | null>(null)
   const startedAt = useRef<number | null>(null)
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [{ wallTime, elapsedSeconds }, setMeetingTime] = useState(() => ({ wallTime: new Date(), elapsedSeconds: 0 }))
   const getAudioContext = useCallAudioContext()
   const statsId = useId()
-  const { roster, peers, uid, stage, notice } = view
+  const chatId = useId()
+  const { roster, peers, uid, stage, notice, messages, receivedChatCount } = view
+  const unreadCount = chatOpen ? 0 : receivedChatCount - readChatCount
   const members = seats.flatMap(seat => roster[seat] ? [roster[seat]!] : [])
   const remoteMembers = members.filter(member => member.uid !== uid)
-  const participantIds = uid && !members.some(member => member.uid === uid)
-    ? [uid, ...members.map(member => member.uid)]
-    : members.map(member => member.uid)
-  const tileColors = assignTileColors(participantIds)
+  const tileColors = roomTileColors(roster, uid)
   const pinnedMember = remoteMembers.find(member => member.uid === pinnedUid)
   if (pinnedUid && !pinnedMember) setPinnedUid(null)
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
@@ -44,14 +47,22 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const ready = stage === 'In call'
 
   useEffect(() => {
-    if (ready && startedAt.current === null) startedAt.current = Date.now()
-    if (startedAt.current === null) return
+    if (ready && startedAt.current === null) startedAt.current = performance.now()
     const anchor = startedAt.current
-    const timer = setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - anchor) / 1000))
-    }, 1000)
+    const tick = () => setMeetingTime({
+      wallTime: new Date(),
+      elapsedSeconds: anchor === null ? 0 : (performance.now() - anchor) / 1000,
+    })
+    tick()
+    const timer = setInterval(tick, 1000)
     return () => clearInterval(timer)
   }, [ready])
+
+  useEffect(() => {
+    if (copy !== 'copied') return
+    const timer = setTimeout(() => setCopy('idle'), 2_000)
+    return () => clearTimeout(timer)
+  }, [copy])
 
   const elapsed = formatMeetingDuration(elapsedSeconds)
   const statusMessage = notice ?? (ready ? undefined : stage)
@@ -60,6 +71,12 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const solo = members.length <= 1
   const group = members.length >= 3
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
+
+  function closeChat() {
+    setReadChatCount(receivedChatCount)
+    setChatOpen(false)
+    requestAnimationFrame(() => chatButton.current?.focus())
+  }
 
   async function copyLink() {
     try {
@@ -73,9 +90,11 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   return <>
     <header className="site-header call-header">
       <div className="call-heading">
-        <h1 className="room-count"><Users size={16} aria-hidden="true" /> {members.length} / {seats.length} participants</h1>
+        <h1 className="room-count" aria-label={`${members.length} ${members.length === 1 ? 'participant' : 'participants'}`}>
+          <Users size={16} aria-hidden="true" />{members.length}
+        </h1>
         <span className="meeting-timer" aria-label={`Meeting time ${elapsed}`}>
-          <Clock size={14} aria-hidden="true" />
+          <MeetingClock time={wallTime} />
           <span>{elapsed}</span>
         </span>
       </div>
@@ -84,61 +103,89 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
           aria-controls={statsId} onClick={() => setStatsOpen(open => !open)}>
           <ChevronDown size={16} aria-hidden="true" /> <span>Connection stats</span>
         </button>}
-        <button type="button" className="button secondary" onClick={() => void copyLink()}>
-          {copy === 'copied' ? <Check size={16} /> : <Copy size={16} />} <span>{copy === 'copied' ? 'Link copied' : 'Copy invite'}</span>
+        <button type="button" className="button header-icon" aria-label="Copy invite link"
+          title={copy === 'copied' ? 'Link copied' : 'Copy invite link'} onClick={() => void copyLink()}>
+          {copy === 'copied' ? <Check size={18} aria-hidden="true" /> : <MailOpen size={18} aria-hidden="true" />}
         </button>
+        <span className="sr-only" role="status">{copy === 'copied' ? 'Link copied' : ''}</span>
         {settingsButton}
       </div>
     </header>
-    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}`}>
-      {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
-        {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
-      </div>}
-      {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
-      {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
-      <div className={`call-stage${hasScreen ? ' presenting' : ''}`}>
-        {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
-          reconnecting={screenReconnecting} />}
-        <section className="call-grid" aria-label="Participants" tabIndex={hasScreen ? 0 : undefined}>
-          <CameraTile name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
-            getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />
-          {remoteMembers.map(member => {
-            const peer = peers[member.uid]
-            return <CameraTile key={member.uid} name={member.name}
-              track={member.camera ? peer?.tracks.camera : undefined}
-              camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
-              getAudioContext={getAudioContext}
-              tileColor={tileColors[member.uid]}
-              pinned={pinnedMember?.uid === member.uid}
-              onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
-              retry={() => session.retryPeer(member.uid)} />
-          })}
-        </section>
+    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}`}>
+      <div className="call-main">
+        {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
+          {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
+        </div>}
+        {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
+        {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
+        <div className={`call-stage${hasScreen ? ' presenting' : ''}`}>
+          {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
+            reconnecting={screenReconnecting} />}
+          <section className="call-grid" aria-label="Participants" tabIndex={hasScreen ? 0 : undefined}>
+            <CameraTile name={name} track={video} camera={Boolean(video)} mic={Boolean(audio)} audio={audio}
+              getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined} local />
+            {remoteMembers.map(member => {
+              const peer = peers[member.uid]
+              return <CameraTile key={member.uid} name={member.name}
+                track={member.camera ? peer?.tracks.camera : undefined}
+                camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
+                getAudioContext={getAudioContext}
+                tileColor={tileColors[member.uid]}
+                pinned={pinnedMember?.uid === member.uid}
+                onPin={() => setPinnedUid(current => current === member.uid ? null : member.uid)}
+                retry={() => session.retryPeer(member.uid)} />
+            })}
+          </section>
+        </div>
+        {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}
+        <nav className="call-controls" aria-label="Call controls">
+          <CallControl icon={audio ? 'mic' : 'mic-off'} label={audio ? 'Mute' : 'Unmute'}
+            accessibleLabel={audio ? 'Mute microphone' : 'Unmute microphone'} tone={audio ? 'neutral' : 'off'}
+            disabled={!ready} onClick={() => void session.toggle('audio')} />
+          <CallControl icon={video ? 'camera' : 'camera-off'} label={video ? 'Camera on' : 'Camera off'}
+            accessibleLabel={video ? 'Turn camera off' : 'Turn camera on'} tone={video ? 'neutral' : 'off'}
+            disabled={!ready} onClick={() => void session.toggle('video')} />
+          <CallControl icon="chat" label="Chat" tone={chatOpen ? 'sharing' : 'neutral'} buttonRef={chatButton}
+            expanded={chatOpen} controls={chatId} badge={unreadCount}
+            accessibleLabel={unreadCount ? `Chat, ${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}` : 'Chat'}
+            onClick={() => chatOpen ? closeChat() : setChatOpen(true)} />
+          <CallControl icon={view.screen ? 'stop-share' : 'share'} label={view.screen ? 'Stop sharing' : 'Share screen'}
+            tone={view.screen ? 'sharing' : 'neutral'}
+            disabled={view.sharing || (!view.screen && (!ready || !canShare || Boolean(presenter && presenter.uid !== uid)))}
+            onClick={() => view.screen ? void session.stopSharing() : void session.share()} />
+          <CallControl icon="leave" label="Leave" tone="leave" onClick={leave} />
+        </nav>
       </div>
-      {!canShare && <p className="share-note">You can view shared screens here. To present, open the room in a supported desktop browser.</p>}
-      <nav className="call-controls" aria-label="Call controls">
-        <CallControl icon={audio ? 'mic' : 'mic-off'} label={audio ? 'Mute' : 'Unmute'}
-          accessibleLabel={audio ? 'Mute microphone' : 'Unmute microphone'} tone={audio ? 'neutral' : 'off'}
-          disabled={!ready} onClick={() => void session.toggle('audio')} />
-        <CallControl icon={video ? 'camera' : 'camera-off'} label={video ? 'Camera on' : 'Camera off'}
-          accessibleLabel={video ? 'Turn camera off' : 'Turn camera on'} tone={video ? 'neutral' : 'off'}
-          disabled={!ready} onClick={() => void session.toggle('video')} />
-        <CallControl icon={view.screen ? 'stop-share' : 'share'} label={view.screen ? 'Stop sharing' : 'Share screen'}
-          tone={view.screen ? 'sharing' : 'neutral'}
-          disabled={view.sharing || (!view.screen && (!ready || !canShare || Boolean(presenter && presenter.uid !== uid)))}
-          onClick={() => view.screen ? void session.stopSharing() : void session.share()} />
-        <CallControl icon="leave" label="Leave" tone="leave" onClick={leave} />
-      </nav>
+      {chatOpen && <ChatPanel id={chatId} messages={messages} localColor={tileColors[uid]}
+        onSend={text => session.sendChat(text)} onClose={closeChat} />}
     </main>
   </>
 }
 
-function CallControl({ icon, label, accessibleLabel, tone, disabled, onClick }: {
+function MeetingClock({ time }: { time: Date }) {
+  const seconds = time.getSeconds()
+  const minutes = time.getMinutes() + seconds / 60
+  const hours = time.getHours() % 12 + minutes / 60
+
+  return <svg className="meeting-clock" width="14" height="14" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 12v-4" strokeWidth="2.2" transform={`rotate(${hours * 30} 12 12)`} />
+    <path d="M12 12V5" transform={`rotate(${minutes * 6} 12 12)`} />
+    <path d="M12 12V4" strokeWidth="1.2" opacity=".6" transform={`rotate(${seconds * 6} 12 12)`} />
+  </svg>
+}
+
+function CallControl({ icon, label, accessibleLabel, tone, disabled, onClick, buttonRef, expanded, controls, badge = 0 }: {
   icon: CallIconName; label: string; accessibleLabel?: string
   tone: 'neutral' | 'off' | 'sharing' | 'leave'; disabled?: boolean; onClick: () => void
+  buttonRef?: Ref<HTMLButtonElement>; expanded?: boolean; controls?: string; badge?: number
 }) {
-  return <button type="button" className={`call-control ${tone}`} aria-label={accessibleLabel} disabled={disabled} onClick={onClick}>
-    <span className="control-icon"><CallIcon name={icon} /></span>
+  return <button ref={buttonRef} type="button" className={`call-control ${tone}`} aria-label={accessibleLabel}
+    aria-expanded={expanded} aria-controls={controls} disabled={disabled} onClick={onClick}>
+    <span className="control-icon"><CallIcon name={icon} />
+      {badge > 0 && <span className="control-badge" aria-hidden="true">{badge > 99 ? '99+' : badge}</span>}
+    </span>
     <span className="control-label">{label}</span>
   </button>
 }

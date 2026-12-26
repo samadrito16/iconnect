@@ -1,9 +1,11 @@
 import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
-import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, stopTracks } from '../media/devices'
+import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, microphoneMatchesSettings, restartMicrophone, stopTracks } from '../media/devices'
+import { roomTileColors } from '../media/tileColors'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
+import { decodeChatMessage, encodeChatMessage, MAX_CHAT_LENGTH, MAX_CHAT_MESSAGES, type ChatMessage } from './chat'
 
 export type CallView = {
   stage: 'Joining' | 'In call' | 'Reconnecting' | 'Disconnected'
@@ -13,23 +15,28 @@ export type CallView = {
   peers: Record<string, PeerView>
   screen?: MediaStream
   sharing: boolean
+  messages: ChatMessage[]
+  receivedChatCount: number
   notice?: string
 }
 
 export const initialView = (): CallView => ({
-  stage: 'Joining', uid: '', roster: {}, presenter: null, peers: {}, sharing: false,
+  stage: 'Joining', uid: '', roster: {}, presenter: null, peers: {}, sharing: false, messages: [], receivedChatCount: 0,
 })
 
 export class CallSession {
   private view = initialView()
   private room?: RoomConnection
   private peers = new Map<string, Peer>()
+  private messageIds = new Set<string>()
   private peerRebuilds = new Map<string, number>()
   private closed = false
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private retries = 0
   private pendingScreen?: MediaStream
   private pendingInputs = new Set<'audio' | 'video'>()
+  private microphoneTask = Promise.resolve()
+  private restartingMicrophone?: MediaStreamTrack
   private online = () => {
     if (this.view.stage === 'Reconnecting' && !this.room) {
       clearTimeout(this.reconnectTimer)
@@ -43,6 +50,7 @@ export class CallSession {
     private change: (view: CallView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
     local.getTracks().forEach(track => { track.onended = () => this.syncMedia() })
+    this.updateMicrophone()
     window.addEventListener('online', this.online)
   }
 
@@ -55,7 +63,7 @@ export class CallSession {
     }
     if (previous.echoCancellation !== settings.echoCancellation || previous.noiseSuppression !== settings.noiseSuppression ||
         previous.autoGainControl !== settings.autoGainControl) {
-      void applyTrackConstraints(this.local, settings, 'mic')
+      this.updateMicrophone()
     }
     if (previous.screenResolution !== settings.screenResolution || previous.screenFps !== settings.screenFps) {
       const screen = this.view.screen
@@ -72,6 +80,32 @@ export class CallSession {
       }
     }
     for (const peer of this.peers.values()) peer.updateSettings(settings)
+  }
+
+  private updateMicrophone() {
+    this.microphoneTask = this.microphoneTask.then(async () => {
+      const track = this.local.getAudioTracks().find(track => track.readyState === 'live')
+      if (this.closed || !track || microphoneMatchesSettings(track, this.settings)) return
+      this.restartingMicrophone = track
+      const isCurrent = () => !this.closed && this.local.getAudioTracks().includes(track)
+      try {
+        const { replacement, applied } = await restartMicrophone(track, this.settings, isCurrent)
+        if (!isCurrent()) {
+          replacement?.stop()
+          return
+        }
+        if (replacement) {
+          replacement.enabled = track.enabled
+          replacement.onended = () => this.syncMedia()
+          this.local.addTrack(replacement)
+        }
+        this.local.removeTrack(track)
+        this.syncMedia()
+        if (!applied) this.update({ notice: 'Your microphone could not apply the new audio settings.' })
+      } finally {
+        this.restartingMicrophone = undefined
+      }
+    })
   }
 
   async connect() {
@@ -150,8 +184,45 @@ export class CallSession {
 
   retryPeer(uid: string) { this.peers.get(uid)?.retry() }
 
+  sendChat(text: string): boolean {
+    const trimmed = text.trim()
+    if (this.closed || !trimmed || trimmed.length > MAX_CHAT_LENGTH) return false
+    const { uid, roster } = this.view
+    const senderColor = Object.values(roster).some(member => member?.uid === uid)
+      ? roomTileColors(roster, uid)[uid] : undefined
+    const message: ChatMessage = {
+      id: crypto.randomUUID(), text: trimmed, sentAt: Date.now(), senderUid: uid || 'local',
+      senderName: this.name, senderColor, local: true,
+    }
+    this.appendChat(message)
+    const payload = encodeChatMessage(message)
+    for (const peer of this.peers.values()) peer.sendChat(payload)
+    return true
+  }
+
+  private receiveChat(fromUid: string, raw: string) {
+    const message = decodeChatMessage(raw)
+    if (!message) return
+    const { roster, uid } = this.view
+    const member = Object.values(roster).find(member => member?.uid === fromUid)
+    this.appendChat({ ...message, senderUid: fromUid, senderName: member?.name ?? 'Participant',
+      senderColor: roomTileColors(roster, uid)[fromUid], local: false })
+  }
+
+  private appendChat(message: ChatMessage) {
+    const key = `${message.local ? 'local' : message.senderUid}:${message.id}`
+    if (this.messageIds.has(key)) return
+    this.messageIds.add(key)
+    if (this.messageIds.size > MAX_CHAT_MESSAGES) this.messageIds.delete(this.messageIds.values().next().value!)
+    this.update({
+      messages: [...this.view.messages, message].slice(-MAX_CHAT_MESSAGES),
+      receivedChatCount: this.view.receivedChatCount + Number(!message.local),
+    })
+  }
+
   async toggle(kind: 'audio' | 'video') {
-    const tracks = this.local.getTracks().filter(track => track.kind === kind && track.readyState === 'live')
+    const tracks = this.local.getTracks().filter(track => track.kind === kind &&
+      (track.readyState === 'live' || track === this.restartingMicrophone))
     if (!tracks.length) {
       if (this.pendingInputs.has(kind)) return
       this.pendingInputs.add(kind)
@@ -172,6 +243,7 @@ export class CallSession {
         this.pendingInputs.delete(kind)
       }
       this.syncMedia()
+      if (kind === 'audio') this.updateMicrophone()
       return
     }
     const enabled = !tracks.some(track => track.enabled)
@@ -232,6 +304,8 @@ export class CallSession {
   close() {
     if (this.closed) return
     this.closed = true
+    this.messageIds.clear()
+    this.view = { ...this.view, messages: [], receivedChatCount: 0 }
     window.removeEventListener('online', this.online)
     clearTimeout(this.reconnectTimer)
     this.clearPeers()
@@ -253,7 +327,12 @@ export class CallSession {
       delete views[uid]
     }
     for (const peer of this.peers.values()) peer.setViewerCount(viewerCount)
-    this.update({ roster, peers: views })
+    const { uid, messages } = this.view
+    const hasUncoloredLocalMessages = ids.has(uid) && messages.some(message => message.local && !message.senderColor)
+    const localColor = hasUncoloredLocalMessages ? roomTileColors(roster, uid)[uid] : undefined
+    this.update({ roster, peers: views, messages: localColor ? messages.map(message =>
+      message.local && !message.senderColor ? { ...message, senderUid: uid, senderColor: localColor } : message,
+    ) : messages })
     for (const member of Object.values(roster)) {
       if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
       this.createPeer(member.uid, room, viewerCount)
@@ -278,7 +357,9 @@ export class CallSession {
         status: 'Reconnecting', tracks: {}, stats: { video: [] },
       } } })
       this.createPeer(uid, room, this.peers.size + 1)
-    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)))
+    }, Math.min(30_000, 5_000 * 2 ** Math.min(attempts, 3)), raw => {
+      if (this.peers.get(uid) === peer) this.receiveChat(uid, raw)
+    })
     this.peers.set(uid, peer)
     peer.setViewerCount(viewerCount)
     peer.setPresenting(this.isPresenting())
@@ -330,7 +411,9 @@ export class CallSession {
     this.clearPeers()
     stopTracks(this.pendingScreen)
     room.close()
-    this.update({ ...initialView(), screen: this.view.screen, stage: 'Reconnecting', notice: 'Signaling disconnected. Rejoining the room…' })
+    const { screen, messages, receivedChatCount } = this.view
+    this.update({ ...initialView(), screen, messages, receivedChatCount,
+      stage: 'Reconnecting', notice: 'Signaling disconnected. Rejoining the room…' })
     this.scheduleReconnect()
   }
 

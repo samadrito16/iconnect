@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SlidersHorizontal } from 'lucide-react'
+import { Settings } from 'lucide-react'
 import { Lobby } from './screens/Lobby'
 import { CallRoom } from './screens/CallRoom'
 import { SettingsModal } from './components/SettingsModal'
@@ -28,6 +28,7 @@ export default function App() {
       if (event.persisted) {
         active.current = undefined
         setCall(undefined)
+        setView(initialView())
         setInviteInput('')
       }
     }
@@ -81,11 +82,13 @@ export default function App() {
     setRoom('')
     setInviteInput(call?.invite ?? '')
     setCall(undefined)
+    setView(initialView())
   }
 
-  const settingsButton = <button ref={settingsTrigger} type="button" className="button secondary header-settings"
+  const settingsButton = <button ref={settingsTrigger} type="button" className="button header-icon"
+    aria-label="Settings" title="Settings"
     aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>
-    <SlidersHorizontal size={16} aria-hidden="true" /><span>Settings</span>
+    <Settings size={18} aria-hidden="true" />
   </button>
 
   return <div className="app-backdrop">

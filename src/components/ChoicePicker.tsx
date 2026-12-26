@@ -3,9 +3,9 @@ import { Check, ChevronDown } from 'lucide-react'
 
 export type Choice<T extends string | number> = { value: T; label: string }
 
-export function ChoicePicker<T extends string | number>({ label, value, options, onChange, className, icon, hint, disabled, displayLabel }: {
+export function ChoicePicker<T extends string | number>({ label, value, options, onChange, className, leadingAction, hint, disabled, displayLabel }: {
   label: string; value: T; options: Choice<T>[]; onChange: (value: T) => void; className: string
-  icon?: ReactNode; hint?: string; disabled?: boolean; displayLabel?: string
+  leadingAction?: ReactNode; hint?: string; disabled?: boolean; displayLabel?: string
 }) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
@@ -39,9 +39,11 @@ export function ChoicePicker<T extends string | number>({ label, value, options,
   function show() {
     const bounds = root.current?.getBoundingClientRect()
     if (bounds) {
-      const boundary = root.current?.closest('[data-picker-boundary]')?.getBoundingClientRect()
+      const scrollArea = root.current?.closest('[data-picker-boundary]')
+      const boundary = scrollArea?.getBoundingClientRect()
+      const topInset = scrollArea ? Number.parseFloat(getComputedStyle(scrollArea).scrollPaddingTop) || 0 : 0
       const below = Math.min(window.innerHeight, boundary?.bottom ?? Infinity) - bounds.bottom - 8
-      const above = bounds.top - Math.max(0, boundary?.top ?? 0) - 8
+      const above = bounds.top - Math.max(0, (boundary?.top ?? 0) + topInset) - 8
       const openAbove = below < Math.min(230, options.length * 39 + 12) && above > below
       setPosition({ above: openAbove, maxHeight: Math.min(230, Math.max(0, openAbove ? above : below)) })
     }
@@ -87,11 +89,11 @@ export function ChoicePicker<T extends string | number>({ label, value, options,
   return <div className={className}>
     <span className="field-label" id={`${id}-label`}>{label}</span>
     <div className="choice-control" ref={root}>
+      {leadingAction}
       <button type="button" className="choice-trigger" role="combobox" aria-labelledby={`${id}-label`}
         aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? `${id}-list` : undefined}
         aria-activedescendant={open ? `${id}-option-${active}` : undefined} disabled={disabled}
         onClick={() => open ? setOpen(false) : show()} onKeyDown={onKeyDown} onBlur={() => setOpen(false)}>
-        {icon && <span className="device-icon">{icon}</span>}
         <span className="choice-value">{displayLabel ?? options[current]?.label}</span>
         <ChevronDown className="choice-chevron" size={17} aria-hidden="true" />
       </button>

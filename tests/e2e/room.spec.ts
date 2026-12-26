@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 const contexts: BrowserContext[] = []
 test.afterEach(async () => { await Promise.all(contexts.splice(0).map(context => context.close())) })
@@ -58,6 +58,202 @@ function hasFrames(page: Page, label: string) {
   ), { timeout: 12_000 }).toBe(true)
 }
 
+async function expectInlineTimestamp(bubble: Locator) {
+  const { lastLine, timestamp } = await bubble.evaluate(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el.querySelector('.chat-text')!)
+    const line = Array.from(range.getClientRects()).at(-1)!
+    const time = el.querySelector('time')!.getBoundingClientRect()
+    return { lastLine: { top: line.top, right: line.right, bottom: line.bottom }, timestamp: { top: time.top, left: time.left } }
+  })
+  expect(timestamp.top).toBeGreaterThanOrEqual(lastLine.top)
+  expect(timestamp.top).toBeLessThan(lastLine.bottom)
+  expect(timestamp.left).toBeGreaterThan(lastLine.right)
+}
+
+test('in-call chat delivers live messages, shows unread counts and discards history on leave', async ({ browser, baseURL }) => {
+  test.setTimeout(60_000)
+  const alex = await guest(browser, 'Alex', baseURL!)
+  await alex.setViewportSize({ width: 860, height: 800 })
+  await connect(alex, 'Create room')
+  const stage = alex.locator('.call-stage')
+  const dock = alex.getByRole('navigation', { name: 'Call controls' })
+  const alexChat = dock.getByRole('button', { name: 'Chat', exact: true })
+  const panel = alex.getByRole('dialog', { name: 'Chat' })
+  const log = panel.getByRole('log', { name: 'Chat messages' })
+  const input = panel.getByRole('textbox', { name: 'Chat message' })
+  const stageWidth = (await stage.boundingBox())!.width
+  const dockWidth = (await dock.boundingBox())!.width
+  await expect(dock.getByRole('button')).toHaveCount(5)
+  await expect(dock.getByRole('button').nth(2)).toHaveAccessibleName('Chat')
+  await alexChat.click()
+  await expect(panel).toBeVisible()
+  const headerIcon = panel.getByRole('heading', { name: 'Chat' }).locator('svg')
+  await expect(headerIcon).toBeVisible()
+  const paths = (elements: SVGPathElement[]) => elements.map(path => path.getAttribute('d'))
+  expect(await headerIcon.locator('path').evaluateAll(paths)).toEqual(await alexChat.locator('svg path').evaluateAll(paths))
+  const send = panel.getByRole('button', { name: 'Send message' })
+  await expect(send).toHaveCSS('border-radius', '50%')
+  const sendBox = (await send.boundingBox())!
+  expect(sendBox.width).toBe(sendBox.height)
+  await expect(panel.getByRole('button', { name: 'Close chat' })).toHaveCSS('border-top-width', '0px')
+  const chatHeader = panel.locator('.chat-header')
+  const composer = panel.locator('.chat-composer')
+  await expect(chatHeader).toHaveCSS('border-bottom-width', '0px')
+  await expect(composer).toHaveCSS('border-top-width', '0px')
+  await expect(chatHeader).toHaveCSS('backdrop-filter', 'blur(8px)')
+  await expect(composer).toHaveCSS('backdrop-filter', 'blur(8px)')
+  expect((await stage.boundingBox())!.width).toBeLessThan(stageWidth)
+  expect((await dock.boundingBox())!.width).toBeLessThan(dockWidth)
+  const squeezedStage = (await stage.boundingBox())!
+  const panelBox = (await panel.boundingBox())!
+  const dockBox = (await dock.boundingBox())!
+  expect(squeezedStage.x + squeezedStage.width).toBeLessThan(panelBox.x)
+  expect(panelBox.y + panelBox.height).toBeCloseTo(dockBox.y + dockBox.height)
+  await input.fill('Sent while alone')
+  await input.press('Enter')
+  await expect(log.getByText('Sent while alone')).toBeVisible()
+
+  const bryn = await guest(browser, 'Bryn', alex.url())
+  await connect(bryn)
+  const alexTile = alex.getByRole('article', { name: 'Bryn' })
+  const brynTile = bryn.getByRole('article', { name: 'Alex' })
+  await expect(alexTile).toBeVisible()
+  await expect(alexTile.locator('.tile-status')).toHaveCount(0)
+  await expect(brynTile.locator('.tile-status')).toHaveCount(0)
+  const brynChat = bryn.getByRole('button', { name: /^Chat/ })
+  const brynPanel = bryn.getByRole('dialog', { name: 'Chat' })
+  const brynInput = brynPanel.getByRole('textbox', { name: 'Chat message' })
+  await brynChat.click()
+  await expect(brynPanel.getByText('No messages yet.', { exact: true })).toBeVisible()
+  await brynInput.press('Escape')
+  await expect(brynChat).toBeFocused()
+
+  await input.fill('First line')
+  await input.press('Shift+Enter')
+  await expect(input).toHaveValue('First line\n')
+  await input.fill('First line\nSee https://example.com.')
+  await expect(log.getByText('First line', { exact: false })).toHaveCount(0)
+  await input.press('Enter')
+  await expect(brynChat).toHaveAccessibleName('Chat, 1 unread message')
+  await expect(brynChat.locator('.control-badge')).toHaveText('1')
+  await brynChat.click()
+  await expect(brynChat).toHaveAttribute('aria-expanded', 'true')
+  await expect(brynChat.locator('.control-badge')).toHaveCount(0)
+
+  async function checkBubble(page: Page, sender: string, body: string, local: boolean) {
+    const row = page.locator(local ? '.chat-row-local' : '.chat-row-remote').filter({ hasText: body })
+    const bubble = row.locator('.chat-bubble')
+    const tile = page.getByRole('article', { name: sender, exact: true })
+    await expect(bubble.locator('.chat-sender')).toHaveText(sender)
+    await expect(bubble.locator('time')).toHaveText(/^\d{2}:\d{2}$/)
+    await expect(bubble.locator('.chat-body')).toHaveCSS('color', 'rgb(0, 0, 0)')
+    await expect(bubble).toHaveAttribute('data-tile-color', (await tile.getAttribute('data-tile-color'))!)
+    await expectInlineTimestamp(bubble)
+    const rowBox = (await row.boundingBox())!
+    const bubbleBox = (await bubble.boundingBox())!
+    expect(local ? bubbleBox.x + bubbleBox.width : bubbleBox.x)
+      .toBeCloseTo(local ? rowBox.x + rowBox.width : rowBox.x)
+    return bubble
+  }
+  await checkBubble(alex, 'Alex', 'First line', true)
+  const received = await checkBubble(bryn, 'Alex', 'First line', false)
+  const link = received.getByRole('link', { name: 'https://example.com', exact: true })
+  await expect(link).toHaveAttribute('href', 'https://example.com/')
+  await expect(link).toHaveAttribute('target', '_blank')
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  await brynInput.fill('Reply from Bryn')
+  await brynPanel.getByRole('button', { name: 'Send message' }).click()
+  await checkBubble(bryn, 'Bryn', 'Reply from Bryn', true)
+  const reply = await checkBubble(alex, 'Bryn', 'Reply from Bryn', false)
+  const brynColor = (await reply.getAttribute('data-tile-color'))!
+
+  for (let i = 0; i < 15; i++) {
+    await brynInput.fill(`Chat history line ${i}`)
+    await brynInput.press('Enter')
+  }
+  await expect(log.getByText('Chat history line 14')).toBeVisible()
+  const distanceFromBottom = () => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+  await expect.poll(distanceFromBottom).toBeLessThan(2)
+  const headerBox = (await chatHeader.boundingBox())!
+  const composerBox = (await composer.boundingBox())!
+  await log.evaluate(el => { el.scrollTop -= 30 })
+  const finalBubble = (await log.locator('.chat-bubble').last().boundingBox())!
+  expect(finalBubble.y + finalBubble.height).toBeGreaterThan(composerBox.y)
+  await log.evaluate(el => { el.scrollTop = 32 })
+  const firstBubble = (await log.locator('.chat-bubble').first().boundingBox())!
+  expect(firstBubble.y).toBeLessThan(headerBox.y + headerBox.height)
+  expect(await chatHeader.boundingBox()).toEqual(headerBox)
+  expect(await composer.boundingBox()).toEqual(composerBox)
+  await log.evaluate(el => el.scrollTop = 0)
+  await expect.poll(distanceFromBottom).toBeGreaterThan(64)
+  await log.hover()
+  await brynInput.fill('New while reading')
+  await brynInput.press('Enter')
+  const newMessages = panel.getByRole('button', { name: 'New messages' })
+  await expect(newMessages).toBeVisible()
+  expect(await log.evaluate(el => el.scrollTop)).toBe(0)
+  await newMessages.click()
+  await expect.poll(distanceFromBottom).toBeLessThan(2)
+
+  const iceBackground = await panel.evaluate(el => getComputedStyle(el).backgroundColor)
+  await alex.getByRole('button', { name: 'Settings' }).click()
+  const settings = alex.getByRole('dialog', { name: 'Call & media settings' })
+  await settings.getByRole('combobox', { name: 'Theme' }).click()
+  await settings.getByRole('option', { name: /Warm peach/ }).click()
+  await settings.getByRole('button', { name: 'Close settings' }).click()
+  await expect(panel).not.toHaveCSS('background-color', iceBackground)
+  await dock.getByRole('button', { name: 'Share screen' }).click()
+  await expect(alex.getByRole('region', { name: 'Shared screen' })).toBeVisible()
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  await expect(dock).toBeInViewport({ ratio: 1 })
+  await dock.getByRole('button', { name: 'Stop sharing' }).click()
+
+  await bryn.getByRole('button', { name: 'Leave', exact: true }).click()
+  await expect(alexTile).toHaveCount(0)
+  await expect(reply).toHaveAttribute('data-tile-color', brynColor)
+  await connect(bryn)
+  await brynChat.click()
+  await expect(brynPanel.getByRole('log')).toHaveText('No messages yet.')
+})
+
+test('chat opens as a dismissible drawer while the mobile meeting and dock fit', async ({ browser, baseURL }) => {
+  const page = await guest(browser, 'Alex', baseURL!)
+  await page.setViewportSize({ width: 390, height: 750 })
+  await connect(page, 'Create room')
+  const header = page.getByRole('banner')
+  await expect(header.getByRole('button', { name: 'Copy invite link' }).locator('.lucide-mail-open')).toBeVisible()
+  await expect(header.getByRole('button', { name: 'Settings' }).locator('.lucide-settings')).toBeVisible()
+  const dock = page.getByRole('navigation', { name: 'Call controls' })
+  const buttons = dock.getByRole('button')
+  const chat = dock.getByRole('button', { name: 'Chat' })
+  const panel = page.getByRole('dialog', { name: 'Chat' })
+  const stage = page.locator('.call-stage')
+  const stageBefore = await stage.boundingBox()
+  await expect(buttons).toHaveCount(5)
+  for (const button of await buttons.all()) await expect(button).toBeInViewport({ ratio: 1 })
+
+  await chat.click()
+  await expect(panel).toHaveCSS('position', 'fixed')
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  expect(await stage.boundingBox()).toEqual(stageBefore)
+  const input = panel.getByRole('textbox', { name: 'Chat message' })
+  await input.fill(`A long message that wraps on mobile. ${'Wrapping text. '.repeat(8)}https://example.com/${'x'.repeat(80)}`)
+  await input.press('Enter')
+  await expectInlineTimestamp(panel.locator('.chat-bubble'))
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await page.mouse.click(20, 30)
+  await expect(panel).toHaveCount(0)
+  await expect(chat).toBeFocused()
+  await chat.click()
+  await panel.getByRole('button', { name: 'Close chat' }).click()
+  await expect(chat).toBeFocused()
+  await chat.click()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(chat).toBeFocused()
+})
+
 test('in-call settings keep focus while connection stats update', async ({ browser, baseURL }) => {
   const first = await guest(browser, 'Alex', baseURL!, true)
   await connect(first, 'Create room')
@@ -76,9 +272,66 @@ test('in-call settings keep focus while connection stats update', async ({ brows
   await dialog.getByRole('option', { name: '60 fps', exact: true }).click()
   await expect(dialog).toBeVisible()
   await expect(fps).toHaveText('60 fps')
-  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
   await first.getByRole('button', { name: 'Settings' }).click()
   await expect(fps).toHaveText('60 fps')
+})
+
+test('settings apply to the preview and call microphone while the dialog stays open', async ({ browser, baseURL }) => {
+  const page = await guest(browser, 'Alex', baseURL!)
+  await page.evaluate(() => {
+    const probe = { microphones: [] as MediaStreamTrack[], senders: [] as RTCRtpSender[] }
+    Object.assign(window, { microphoneProbe: probe })
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await capture(constraints)
+      probe.microphones.push(...stream.getAudioTracks())
+      return stream
+    }
+    const addTransceiver = RTCPeerConnection.prototype.addTransceiver
+    RTCPeerConnection.prototype.addTransceiver = function (...args) {
+      const transceiver = addTransceiver.apply(this, args)
+      if (transceiver.sender.track?.kind === 'audio') probe.senders.push(transceiver.sender)
+      return transceiver
+    }
+  })
+
+  const readMic = (inCall: boolean) => page.evaluate(sender => {
+    const { microphoneProbe } = window as Window & {
+      microphoneProbe?: { microphones: MediaStreamTrack[]; senders: RTCRtpSender[] }
+    }
+    const track = sender ? microphoneProbe?.senders.at(-1)?.track :
+      microphoneProbe?.microphones.findLast(track => track.readyState === 'live')
+    if (!track) return undefined
+    const { echoCancellation, noiseSuppression, autoGainControl } = track.getSettings()
+    return { echoCancellation, noiseSuppression, autoGainControl, enabled: track.enabled }
+  }, inCall)
+
+  const mic = page.getByRole('switch', { name: 'Mic', exact: true })
+  await mic.click()
+  await expect(mic).toBeChecked()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Call & media settings' })
+  await expect(dialog.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0)
+  const switches = ['Echo cancellation', 'Noise suppression', 'Auto gain control'].map(name =>
+    dialog.getByRole('switch', { name, exact: true }))
+  for (const control of switches) await control.click()
+  await expect.poll(() => readMic(false)).toEqual({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, enabled: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
+
+  await connect(page, 'Create room')
+  const viewer = await guest(browser, 'Bryn', page.url())
+  await connect(viewer)
+  await expect.poll(() => readMic(true)).toEqual({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, enabled: true })
+  await micControl(page).click()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await dialog.getByRole('button', { name: 'Reset to defaults' }).click()
+  await expect.poll(() => readMic(true)).toEqual({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, enabled: false })
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Settings' })).toBeFocused()
+  await expect(micControl(page)).toHaveAccessibleName('Unmute microphone')
 })
 
 test('join settings use themed dropdowns at phone widths', async ({ browser, baseURL }) => {
@@ -90,7 +343,12 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
   await expect(page.getByRole('link', { name: 'Open in desktop app' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Settings' }).click()
   const dialog = page.getByRole('dialog', { name: 'Call & media settings' })
+  await expect(dialog.getByText('Changes apply immediately to active previews and calls.')).toHaveCount(0)
   const menu = dialog.getByRole('listbox')
+  const header = dialog.locator('.settings-head')
+  const headerBefore = (await header.boundingBox())!
+  expect((await dialog.boundingBox())!.height).toBeLessThanOrEqual(640 * 0.83)
+  await expect(header).toHaveCSS('backdrop-filter', 'blur(8px)')
   const controls = await dialog.getByRole('combobox').all()
   expect(controls).toHaveLength(11)
   for (const control of controls) {
@@ -98,8 +356,10 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
     await expect(menu).toBeVisible()
     await expect(menu).toHaveCSS('background-color', 'rgba(240, 248, 255, 0.96)')
     const bounds = (await menu.boundingBox())!
+    expect(bounds.width).toBeLessThanOrEqual(216)
+    expect(bounds.width).toBeCloseTo((await control.boundingBox())!.width)
     const body = (await dialog.locator('.settings-body').boundingBox())!
-    expect(bounds.y).toBeGreaterThanOrEqual(body.y)
+    expect(bounds.y).toBeGreaterThanOrEqual(headerBefore.y + headerBefore.height)
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(body.y + body.height)
     await expect(menu.getByRole('option', { selected: true })).toHaveCount(1)
     await control.press('Escape')
@@ -108,6 +368,30 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
   }
   const groups = dialog.locator('.settings-group legend')
   await expect(groups.last()).toHaveText('Appearance')
+  const screen = dialog.getByRole('group', { name: 'Screen sharing' })
+  await expect(screen.getByRole('combobox', { name: 'Bitrate', exact: true })).toHaveText('15 Mbps (Default)')
+  const screenResolution = screen.getByRole('combobox', { name: 'Resolution' })
+  await screenResolution.click()
+  await expect(menu.getByRole('option', { name: '1600p (2560 × 1600)', exact: true })).toBeVisible()
+  await screenResolution.press('Escape')
+  const screenFps = screen.getByRole('combobox', { name: 'Frame rate' })
+  await screenFps.click()
+  await expect(menu.getByRole('option')).toHaveText(['Auto (target 60 fps)', '30 fps', '60 fps'])
+  await screenFps.press('Escape')
+  const camera = dialog.getByRole('group', { name: 'Camera' })
+  await expect(camera.getByRole('combobox', { name: 'Bitrate', exact: true })).toHaveText('5 Mbps (Default)')
+  const cameraResolution = camera.getByRole('combobox', { name: 'Resolution' })
+  await cameraResolution.click()
+  await expect(menu.getByRole('option', { name: '480p', exact: true })).toBeVisible()
+  await cameraResolution.press('Escape')
+  const cameraFps = camera.getByRole('combobox', { name: 'Frame rate' })
+  await cameraFps.click()
+  await expect(menu.getByRole('option')).toHaveText(['30 fps', '60 fps'])
+  await cameraFps.press('Escape')
+  const stats = dialog.getByRole('switch', { name: 'Show connection stats' })
+  await expect(stats.locator('.switch-track')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await stats.click()
+  await expect(stats.locator('.switch-track')).toHaveCSS('background-color', 'rgb(186, 224, 255)')
   const theme = dialog.getByRole('combobox', { name: 'Theme' })
   await theme.click()
   await menu.getByRole('option', { name: 'Warm peach (Classic)' }).click()
@@ -120,8 +404,14 @@ test('join settings use themed dropdowns at phone widths', async ({ browser, bas
   await codec.press('End')
   await codec.press('Enter')
   await expect(codec).toHaveText('AV1 (Max efficiency)')
-  await dialog.getByRole('button', { name: 'Reset to defaults' }).click()
-  await expect(codec).toHaveText('Auto (H.264 hardware first)')
+  expect(await dialog.locator('.settings-body').evaluate(body => body.scrollTop)).toBeGreaterThan(0)
+  expect(await header.boundingBox()).toEqual(headerBefore)
+  const reset = header.getByRole('button', { name: 'Reset to defaults', exact: true })
+  const close = header.getByRole('button', { name: 'Close settings', exact: true })
+  expect((await reset.boundingBox())!.x).toBeLessThan((await close.boundingBox())!.x)
+  await expect(reset).toHaveText('')
+  await reset.click()
+  await expect(codec).toHaveText('Auto')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'ice-blue')
 })
 
@@ -141,7 +431,10 @@ test('the lobby has matched headings and respects reduced motion', async ({ brow
     await expect(field).toHaveCSS('border-top-color', 'rgba(20, 108, 194, 0.45)')
   }
   const camera = page.getByRole('combobox', { name: 'Camera' })
+  const cameraSwitch = page.getByRole('switch', { name: 'Camera', exact: true })
   await page.getByRole('textbox', { name: 'Display name' }).press('Tab')
+  await expect(cameraSwitch).toBeFocused()
+  await cameraSwitch.press('Tab')
   await expect(camera).toBeFocused()
   await expect(camera).toHaveCSS('outline-style', 'none')
   await expect(camera).toHaveCSS('border-top-color', 'rgba(20, 108, 194, 0.45)')
@@ -190,38 +483,41 @@ test('leaving returns to setup with a temporary invite that can rejoin the same 
   await expect(page.getByRole('button', { name: 'Create room' })).toBeEnabled()
 })
 
-test('the join preview has independent camera and mic switches below the video', async ({ browser, baseURL }) => {
+test('the lobby device icons turn the camera and mic on and off independently', async ({ browser, baseURL }) => {
   const url = new URL(baseURL!)
   url.searchParams.set('room', '1'.repeat(32))
   const page = await guest(browser, 'Alex', url.href)
   const preview = page.getByRole('region', { name: 'Preview', exact: true })
   await expect(preview.getByRole('heading', { name: 'Preview', exact: true })).toBeVisible()
-  const micSwitch = preview.getByRole('switch', { name: 'Mic' })
-  const cameraSwitch = preview.getByRole('switch', { name: 'Camera' })
+  const micSwitch = page.getByRole('switch', { name: 'Mic', exact: true })
+  const cameraSwitch = page.getByRole('switch', { name: 'Camera', exact: true })
   const micSource = page.getByRole('combobox', { name: 'Microphone' })
   const cameraSource = page.getByRole('combobox', { name: 'Camera' })
   const idle = preview.locator('.preview-idle')
-  await expect(preview.getByRole('button', { name: 'Enable camera and mic' })).toHaveCount(0)
-  async function expectStatusPlacement(width: number) {
+  await expect(preview.getByRole('switch')).toHaveCount(0)
+  const settings = page.getByRole('banner').getByRole('button', { name: 'Settings', exact: true })
+  await expect(settings.locator('.lucide-settings')).toBeVisible()
+  await expect(settings).toHaveText('')
+  async function expectSwitchPlacement(width: number) {
     await page.setViewportSize({ width, height: 800 })
-    await expect(micSwitch).toBeVisible()
-    await expect(cameraSwitch).toBeVisible()
-    const frame = (await preview.locator('.preview-frame').boundingBox())!
-    const mic = (await micSwitch.boundingBox())!
-    const camera = (await cameraSwitch.boundingBox())!
-    expect(mic.x).toBe(frame.x)
-    expect(mic.y).toBeGreaterThan(frame.y + frame.height)
-    expect(camera.y).toBe(mic.y)
-    expect(camera.x).toBeGreaterThan(mic.x + mic.width)
-    expect(camera.x + camera.width).toBeLessThanOrEqual(frame.x + frame.width)
+    for (const [control, source] of [[micSwitch, micSource], [cameraSwitch, cameraSource]]) {
+      await expect(control).toBeVisible()
+      const icon = (await control.boundingBox())!
+      const field = (await source.boundingBox())!
+      expect(icon.x).toBeGreaterThan(field.x)
+      expect(icon.x + icon.width).toBeLessThan(field.x + field.width / 2)
+      expect(icon.y + icon.height / 2).toBeCloseTo(field.y + field.height / 2)
+    }
   }
 
   await expect(micSwitch).not.toBeChecked()
   await expect(cameraSwitch).not.toBeChecked()
   await expect(micSource).toHaveText('No source')
   await expect(cameraSource).toHaveText('No source')
+  await expect(micSwitch.locator('.lucide-mic-off')).toBeVisible()
+  await expect(cameraSwitch.locator('.lucide-video-off')).toBeVisible()
   await expect(idle).toHaveCSS('opacity', '1')
-  await expectStatusPlacement(1280)
+  await expectSwitchPlacement(1280)
   const join = page.getByRole('button', { name: 'Join room', exact: true })
   for (const width of [1280, 700]) {
     await page.setViewportSize({ width, height: 800 })
@@ -230,13 +526,14 @@ test('the join preview has independent camera and mic switches below the video',
     expect(button.y + button.height).toBeCloseTo(frame.y + frame.height, 0)
     expect(button.x).toBeGreaterThan(frame.x + frame.width)
   }
-  await expectStatusPlacement(320)
+  await expectSwitchPlacement(320)
   const previewBounds = (await preview.boundingBox())!
   expect((await join.boundingBox())!.y).toBeGreaterThan(previewBounds.y + previewBounds.height)
 
   await cameraSwitch.click()
   await expect(cameraSwitch).toBeChecked()
-  await expect(cameraSwitch).toHaveText('Camera on')
+  await expect(cameraSwitch.locator('.lucide-video')).toBeVisible()
+  await expect(page.getByRole('listbox')).toHaveCount(0)
   await expect(micSwitch).not.toBeChecked()
   await expect(micSource).toHaveText('No source')
   await hasFrames(page, 'Your camera preview')
@@ -248,10 +545,11 @@ test('the join preview has independent camera and mic switches below the video',
   await expect(micSwitch).toBeEnabled()
   await micSwitch.press('Space')
   await expect(micSwitch).toBeChecked()
-  await expect(micSwitch).toHaveText('Mic on')
+  await expect(micSwitch.locator('.lucide-mic')).toBeVisible()
+  await expect(page.getByRole('listbox')).toHaveCount(0)
   await expect(micSwitch).toBeFocused()
-  await expectStatusPlacement(320)
-  await expectStatusPlacement(1280)
+  await expectSwitchPlacement(320)
+  await expectSwitchPlacement(1280)
 
   await micSwitch.click()
   await expect(micSwitch).not.toBeChecked()
@@ -338,6 +636,8 @@ test('device menus identify active inputs and support keyboard and pointer chang
   await page.getByRole('switch', { name: 'Mic' }).click()
   await expect(camera).toHaveText('Extra camera')
   await expect(microphone).toHaveText('Extra mic')
+  await expect(page.getByRole('switch', { name: 'Camera', exact: true }).locator('.lucide-video-off')).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Mic', exact: true }).locator('.lucide-mic-off')).toBeVisible()
 })
 
 test('the solo room preserves full framing and switches layouts when someone joins or leaves', async ({ browser, baseURL }) => {
@@ -520,17 +820,30 @@ test('video senders redivide the upload budget as viewers join and leave', async
   await connect(first)
   await expectBudget(1, 5_000_000)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
-  await expectBudget(1, 1_000_000, 19_000_000)
+  await expectBudget(1, 1_000_000, 15_000_000)
 
   const second = await guest(browser, 'Casey', presenter.url())
   await connect(second)
   const third = await guest(browser, 'Drew', presenter.url())
   await connect(third)
-  await expectBudget(3, 333_333, 6_333_333)
+  await expectBudget(3, 333_333, 5_000_000)
   await third.getByRole('button', { name: 'Leave' }).click()
-  await expectBudget(2, 500_000, 9_500_000)
+  await expectBudget(2, 500_000, 7_500_000)
+  await presenter.getByRole('button', { name: 'Settings' }).click()
+  const dialog = presenter.getByRole('dialog', { name: 'Call & media settings' })
+  const screen = dialog.getByRole('group', { name: 'Screen sharing' })
+  const camera = dialog.getByRole('group', { name: 'Camera' })
+  await screen.getByRole('combobox', { name: 'Bitrate', exact: true }).click()
+  await dialog.getByRole('option', { name: '6 Mbps', exact: true }).click()
+  await expectBudget(2, 500_000, 3_000_000)
+  await camera.getByRole('combobox', { name: 'During screen share' }).click()
+  await dialog.getByRole('option', { name: 'Full', exact: true }).click()
+  await camera.getByRole('combobox', { name: 'Bitrate', exact: true }).click()
+  await dialog.getByRole('option', { name: '10 Mbps', exact: true }).click()
+  await expectBudget(2, 5_000_000, 3_000_000)
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
   await presenter.getByRole('button', { name: 'Stop sharing' }).click()
-  await expectBudget(2, 2_500_000)
+  await expectBudget(2, 5_000_000)
 })
 
 test('a 1440p share uses the desktop viewport while leaving the controls fully visible', async ({ browser, baseURL }) => {
@@ -539,7 +852,7 @@ test('a 1440p share uses the desktop viewport while leaving the controls fully v
   const dialog = presenter.getByRole('dialog', { name: 'Call & media settings' })
   await dialog.getByRole('group', { name: 'Screen sharing' }).getByRole('combobox', { name: 'Resolution' }).click()
   await dialog.getByRole('option', { name: '1440p (2560 × 1440)' }).click()
-  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.getByRole('button', { name: 'Close settings' }).click()
   await connect(presenter, 'Create room')
   const viewer = await guest(browser, 'Bryn', presenter.url())
   await viewer.setViewportSize({ width: 1440, height: 800 })
@@ -568,6 +881,25 @@ test('a 1440p share uses the desktop viewport while leaving the controls fully v
   expect((await video.boundingBox())!.height).toBeGreaterThan(100)
 })
 
+test('the meeting clock shows local time alongside the borderless elapsed timer', async ({ browser, baseURL }) => {
+  const page = await guest(browser, 'Alex', baseURL!)
+  await connect(page, 'Create room')
+  const localTime = await page.evaluate(() => new Date(2026, 0, 1, 3, 15, 30).getTime())
+  await page.clock.setFixedTime(localTime)
+  const timer = page.locator('.meeting-timer')
+  const hands = timer.locator('.meeting-clock path')
+  await expect(timer).toHaveCSS('border-top-width', '0px')
+  await expect(timer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(hands.nth(0)).toHaveAttribute('transform', 'rotate(97.75 12 12)')
+  await expect(hands.nth(1)).toHaveAttribute('transform', 'rotate(93 12 12)')
+  await expect(hands.nth(2)).toHaveAttribute('transform', 'rotate(180 12 12)')
+  const elapsed = await timer.textContent()
+  await page.clock.setFixedTime(localTime + 1_000)
+  await expect(hands.nth(2)).toHaveAttribute('transform', 'rotate(186 12 12)')
+  await expect(timer).toHaveText(/^00:\d{2}$/)
+  await expect(timer).not.toHaveText(elapsed!)
+})
+
 test('the opt-in stats overlay shows live camera and screen stats without shifting the meeting', async ({ browser, baseURL }) => {
   const statsUrl = new URL(baseURL!)
   statsUrl.searchParams.set('stats', '1')
@@ -576,16 +908,27 @@ test('the opt-in stats overlay shows live camera and screen stats without shifti
   await expect(alex).toHaveURL(/stats=1/)
   const header = alex.getByRole('banner')
   const stats = header.getByRole('button', { name: 'Connection stats' })
-  await expect(header.getByRole('heading')).toHaveText('1 / 4 participants')
+  const count = header.getByRole('heading', { name: '1 participant', exact: true })
+  await expect(count).toHaveText('1')
+  await expect(count.locator('.lucide-users')).toBeVisible()
   await expect(header).not.toContainText(/call room|live room/i)
   await expect(stats).toHaveAttribute('aria-expanded', 'false')
   await stats.click()
   await expect(alex.getByText('Waiting for a peer.')).toBeVisible()
 
   await alex.context().grantPermissions(['camera', 'microphone', 'clipboard-read', 'clipboard-write'])
-  await header.getByRole('button', { name: 'Copy invite' }).click()
-  const copied = header.getByRole('button', { name: 'Link copied' })
-  await expect(copied).toBeVisible()
+  const copyInvite = header.getByRole('button', { name: 'Copy invite link', exact: true })
+  const settingsButton = header.getByRole('button', { name: 'Settings', exact: true })
+  await expect(copyInvite.locator('.lucide-mail-open')).toBeVisible()
+  await expect(settingsButton.locator('.lucide-settings')).toBeVisible()
+  await expect(copyInvite).toHaveText('')
+  await expect(settingsButton).toHaveText('')
+  for (const icon of [copyInvite, settingsButton]) {
+    await expect(icon).toHaveCSS('border-top-width', '0px')
+    await expect(icon).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  }
+  await copyInvite.click()
+  await expect(header.getByRole('status')).toHaveText('Link copied')
   const invite = new URL(await alex.evaluate(() => navigator.clipboard.readText()))
   expect(invite.searchParams.has('stats')).toBe(false)
   const bryn = await guest(browser, 'Bryn', invite.href, true)
@@ -603,8 +946,8 @@ test('the opt-in stats overlay shows live camera and screen stats without shifti
 
   await bryn.getByRole('button', { name: 'Share screen', exact: true }).click()
   await expect(peer.getByRole('heading', { name: 'Received screen' })).toBeVisible()
-  const settings = await header.getByRole('button', { name: 'Settings' }).boundingBox()
-  const copyButton = await copied.boundingBox()
+  const settings = await settingsButton.boundingBox()
+  const copyButton = await copyInvite.boundingBox()
   expect((await stats.boundingBox())!.x).toBeLessThan(copyButton!.x)
   expect(copyButton!.x + copyButton!.width).toBeLessThan(settings!.x)
   const panel = alex.getByRole('region', { name: 'Connection stats' })
@@ -1008,7 +1351,7 @@ test('a presenter rejoins on browser online and resumes the original screen capt
   await presenter.evaluate(() => {
     const send = WebSocket.prototype.send
     WebSocket.prototype.send = function (data) {
-      if (new URL(this.url).port === '9000') Object.assign(window, { signalingSocket: this })
+      if (new URL(this.url).pathname === '/.ws') Object.assign(window, { signalingSocket: this })
       send.call(this, data)
     }
   })
@@ -1018,6 +1361,12 @@ test('a presenter rejoins on browser online and resumes the original screen capt
   await connect(viewer)
   await presenter.getByRole('button', { name: 'Share screen', exact: true }).click()
   await hasFrames(viewer, 'Shared screen video')
+  const chat = presenter.getByRole('button', { name: 'Chat', exact: true })
+  await chat.click()
+  const chatInput = presenter.getByRole('textbox', { name: 'Chat message' })
+  await chatInput.fill('Before signaling disconnected')
+  await chatInput.press('Enter')
+  await chat.click()
   const trackId = await presenter.evaluate(() => (window as Window & { testShare?: MediaStreamTrack }).testShare?.id)
   await presenter.evaluate(() => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
@@ -1032,6 +1381,9 @@ test('a presenter rejoins on browser online and resumes the original screen capt
     window.dispatchEvent(new Event('online'))
   })
   await expect(micControl(presenter)).toBeEnabled()
+  await chat.click()
+  await expect(presenter.getByRole('log')).toContainText('Before signaling disconnected')
+  await chat.click()
   try { await hasFrames(viewer, 'Shared screen video') } catch (error) {
     const inspect = (page: Page) => page.evaluate(async () => {
       const { debugPeers = [], debugEvents = [] } = window as Window & { debugPeers?: RTCPeerConnection[]; debugEvents?: object[] }
@@ -1099,7 +1451,7 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   const dev = await guest(browser, 'Dev', alex.url())
   const em = await guest(browser, 'Em', alex.url())
   await Promise.all([dev, em].map(page => page.getByRole('button', { name: 'Join room' }).click()))
-  await expect(alex.getByText('4 / 4 participants')).toBeVisible()
+  await expect(alex.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
   const tileVisuals = await cameras.evaluateAll(articles => articles.map(article => {
     const frame = article.querySelector('.tile-frame')!
     const avatar = article.querySelector('.avatar')!
@@ -1124,7 +1476,7 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   const joined = rejected === dev ? em : dev
   await expect(micControl(joined)).toBeEnabled()
   for (const page of [alex, bryn, casey, joined]) {
-    await expect(page.getByText('4 / 4 participants')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
     await expect(page.getByText('Connecting', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Retry connection' })).toHaveCount(0)
   }
@@ -1132,8 +1484,8 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   await hasFrames(alex, 'Shared screen video')
   await expectRoomFits(4)
   await bryn.close()
-  await expect(alex.getByText('3 / 4 participants')).toBeVisible({ timeout: 15_000 })
+  await expect(alex.getByRole('heading', { name: '3 participants', exact: true })).toHaveText('3', { timeout: 15_000 })
   await expectRoomFits(3)
   await rejected.getByRole('button', { name: 'Retry join' }).click()
-  await expect(alex.getByText('4 / 4 participants')).toBeVisible()
+  await expect(alex.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
 })
