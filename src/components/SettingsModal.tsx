@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Check, Copy, RotateCcw, X } from 'lucide-react'
+import { Ban, Check, Copy, RotateCcw, X } from 'lucide-react'
+import { CAMERA_BACKGROUNDS, findCameraBackground } from '../media/backgrounds'
 import {
   DEFAULT_SETTINGS, type AppTheme, type AudioQuality, type CallSettings, type CameraFps, type CameraResolution,
   type PresentingCameraHeight, type ScreenFps, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
@@ -98,8 +99,10 @@ export function SettingsModal({ open = true, settings, inCall = false, teamId, o
   onClose: () => void
 }) {
   const titleId = useId()
+  const bgLabelId = useId()
   const closeButton = useRef<HTMLButtonElement>(null)
   const [copiedTeamId, setCopiedTeamId] = useState(false)
+  const activeBackgroundLabel = findCameraBackground(settings.cameraBackground)?.label ?? 'None'
 
   useEffect(() => {
     if (!open) return
@@ -158,6 +161,37 @@ export function SettingsModal({ open = true, settings, inCall = false, teamId, o
               onChange={value => set('cameraBitrate', value)} />
             <ChoicePicker className="setting-row" label="During screen share" value={settings.presentingCameraHeight} options={presentingCameraOptions}
               onChange={value => set('presentingCameraHeight', value)} />
+            <div className="bg-picker">
+              <div className="bg-picker-head">
+                <span className="setting-label" id={bgLabelId}>Background</span>
+                <span className="bg-picker-current">{activeBackgroundLabel}</span>
+              </div>
+              <div className="bg-grid" role="radiogroup" aria-labelledby={bgLabelId}>
+                <button type="button" role="radio"
+                  className="bg-option"
+                  aria-checked={settings.cameraBackground === 'none'}
+                  onClick={() => set('cameraBackground', 'none')}>
+                  <span className="bg-thumb bg-thumb-none" aria-hidden="true">
+                    <Ban size={18} />
+                    {settings.cameraBackground === 'none' && <span className="bg-check"><Check size={12} strokeWidth={2.5} /></span>}
+                  </span>
+                  <span className="bg-option-label">None</span>
+                </button>
+                {CAMERA_BACKGROUNDS.map(bg => {
+                  const selected = settings.cameraBackground === bg.id
+                  return <button key={bg.id} type="button" role="radio"
+                    className="bg-option"
+                    aria-checked={selected}
+                    onClick={() => set('cameraBackground', bg.id)}>
+                    <span className="bg-thumb" aria-hidden="true">
+                      <img src={bg.thumbSrc} alt="" loading="lazy" decoding="async" />
+                      {selected && <span className="bg-check"><Check size={12} strokeWidth={2.5} /></span>}
+                    </span>
+                    <span className="bg-option-label">{bg.label}</span>
+                  </button>
+                })}
+              </div>
+            </div>
           </fieldset>
 
           <fieldset className="settings-group">

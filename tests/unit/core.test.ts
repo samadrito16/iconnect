@@ -14,7 +14,7 @@ import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, nextScreenRate, nextScreenStall, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  screenScale, SCREEN_CODECS, sfuCameraBudget, tuneSender, videoBitrates, VOICE_AUDIO_BITRATE,
+  screenScale, SCREEN_CODECS, cameraEncodings, tuneSender, videoBitrates, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -185,12 +185,18 @@ describe('sender quality tuning', () => {
     expect(videoBitrates(fullCamera, 2, true)).toEqual({ camera: 5_000_000, screen: 1_750_000 })
   })
 
-  it('scales SFU camera bitrate and resolution down as room occupancy grows past four people', () => {
+  it('keeps all simulcast layers within the camera budget with an HD top layer', () => {
     const hdTrack = { getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack
-    expect(sfuCameraBudget(DEFAULT_SETTINGS, 3, false, hdTrack)).toEqual({ maxBitrate: 5_000_000, scale: 1 })
-    expect(sfuCameraBudget(DEFAULT_SETTINGS, 5, false, hdTrack)).toEqual({ maxBitrate: 1_500_000, scale: 1.5 })
-    expect(sfuCameraBudget(DEFAULT_SETTINGS, 10, false, hdTrack)).toEqual({ maxBitrate: 700_000, scale: 2.25 })
-    expect(sfuCameraBudget({ ...DEFAULT_SETTINGS, cameraBitrate: 1_000_000 }, 5, false, hdTrack).maxBitrate).toBe(1_000_000)
+    const layers = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true)
+    expect(layers.map(layer => [layer.rid, layer.scaleResolutionDownBy])).toEqual([['a', 1], ['b', 1.5], ['c', 3]])
+    expect(layers.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(DEFAULT_SETTINGS.cameraBitrate)
+    const settings = { ...DEFAULT_SETTINGS, cameraResolution: '720p', cameraFps: 60, cameraBitrate: 2_500_000 } as const
+    expect(cameraEncodings(settings, false, hdTrack, false)).toEqual([
+      { scaleResolutionDownBy: 1.5, maxBitrate: 2_500_000, maxFramerate: 60 },
+    ])
+    const presenting = cameraEncodings(settings, true, hdTrack, true)
+    expect(presenting[0]).toMatchObject({ scaleResolutionDownBy: 2.25, maxFramerate: 60 })
+    expect(presenting.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(1_000_000)
   })
 
   it('keeps the screen frame-rate target when full parameter tuning fails', async () => {

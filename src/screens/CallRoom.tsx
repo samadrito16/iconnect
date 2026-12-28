@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, MailOpen, Upload, Users } from 'lucide-react'
 import { CameraTile, RoomAudio } from '../components/Media'
@@ -7,6 +7,7 @@ import { ChatPanel } from '../components/ChatPanel'
 import { SharedScreen } from '../components/SharedScreen'
 import { ConnectionStats } from '../components/ConnectionStats'
 import { formatMeetingDuration } from '../call/duration'
+import { cameraLayoutFor } from '../call/cameraLayout'
 import type { CallSession, CallView } from '../call/session'
 import { useCallAudioContext } from '../media/speaking'
 import { roomTileColors } from '../media/tileColors'
@@ -25,6 +26,14 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const dragDepth = useRef(0)
   const chatButton = useRef<HTMLButtonElement>(null)
   const [pinnedUid, setPinnedUid] = useState<string | null>(null)
+  const [speakers, setSpeakers] = useState<string[]>([])
+  const [galleryShare, setGalleryShare] = useState<string>()
+  const [visibility, setVisibility] = useState<{ key: string; ids: ReadonlySet<string> }>()
+  const stageRef = useRef<HTMLDivElement>(null)
+  const onSpeaking = useCallback((uid: string, speaking: boolean) => {
+    setSpeakers(current => current.includes(uid) === speaking ? current :
+      speaking ? [...current, uid] : current.filter(id => id !== uid))
+  }, [])
   const startedAt = useRef<number | null>(null)
   const [{ wallTime, elapsedSeconds }, setMeetingTime] = useState(() => ({ wallTime: new Date(), elapsedSeconds: 0 }))
   const getAudioContext = useCallAudioContext()
@@ -74,9 +83,14 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const solo = members.length <= 1
   const group = members.length >= 3
   const many = members.length >= 5
+  const activeSpeaker = speakers.find(speaker => remoteMembers.some(member => member.uid === speaker && member.mic))
+  const shareKey = hasScreen ? (presenter?.uid ?? uid) : undefined
+  const focusAvailable = many && shareKey !== undefined
+  const focus = focusAvailable && galleryShare !== shareKey
+  const focusedIds = new Set([presenter?.uid, activePin?.uid, activeSpeaker])
   const remoteAudioTracks = remoteMembers.flatMap(member => {
     const track = peers[member.uid]?.tracks.mic
-    return track ? [{ uid: member.uid, name: member.name, track }] : []
+    return track ? [{ uid: member.uid, name: member.name, track, mic: member.mic }] : []
   })
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
 
@@ -97,14 +111,15 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
       getAudioContext={getAudioContext} tileColor={uid ? tileColors[uid] : undefined}
       viewTransitionName={tileTransitionName(uid || 'local')} local />,
   }
-  const remoteTiles = remoteMembers.map(member => {
+  const shownMembers = focus ? remoteMembers.filter(member => focusedIds.has(member.uid)) : remoteMembers
+  const remoteTiles = shownMembers.map(member => {
     const peer = peers[member.uid]
     return {
       key: member.uid,
       cameraOn: member.camera,
       element: <CameraTile key={member.uid} name={member.name}
         track={member.camera ? peer?.tracks.camera : undefined}
-        camera={member.camera} audio={peer?.tracks.mic} mic={member.mic} status={peer?.status ?? 'Connecting'}
+        camera={member.camera} participantUid={member.uid} remoteSpeaking={speakers.includes(member.uid)} mic={member.mic} status={peer?.status ?? 'Connecting'}
         getAudioContext={getAudioContext}
         tileColor={tileColors[member.uid]}
         viewTransitionName={tileTransitionName(member.uid)}
@@ -119,6 +134,45 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const spotlightLayout = !hasScreen && !pinLayout && !solo && onTiles.length === 1 && offTiles.length >= 1
   const splitCameraLayout = !hasScreen && !pinLayout && !solo && onTiles.length >= 2 && offTiles.length >= 1
   const presentingStage = hasScreen || spotlightLayout
+
+  const cameraIds = shownMembers.filter(member => member.camera).map(member => member.uid)
+  const visibilityKey = `${JSON.stringify(cameraIds)}:${hasScreen}:${pinLayout}:${spotlightLayout}:${splitCameraLayout}:${chatOpen}`
+  const visibleIds = visibility?.key === visibilityKey ? visibility.ids : undefined
+  const prominentUid = activePin?.uid ?? (spotlightLayout ? onTiles[0].key : undefined)
+  const layout = cameraLayoutFor(cameraIds, visibleIds,
+    new Set([prominentUid, hasScreen ? presenter?.uid : undefined,
+      ...(!hasScreen && !many && !pinLayout ? shownMembers.map(member => member.uid) : [])]
+      .filter((id): id is string => Boolean(id))), activeSpeaker)
+
+  useEffect(() => {
+    if (!hasScreen) setGalleryShare(undefined)
+  }, [hasScreen])
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined' || !stageRef.current) return
+    const visible = new Set<string>()
+    let debounce: ReturnType<typeof setTimeout> | undefined
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.cameraUid
+        if (!id) continue
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.1) visible.add(id)
+        else visible.delete(id)
+      }
+      clearTimeout(debounce)
+      debounce = setTimeout(() => setVisibility({ key: visibilityKey, ids: new Set(visible) }), 200)
+    }, { threshold: [0, 0.1] })
+    const cameras = stageRef.current.querySelectorAll('[data-camera-uid]')
+    for (const camera of cameras) observer.observe(camera)
+    return () => {
+      observer.disconnect()
+      clearTimeout(debounce)
+    }
+  }, [visibilityKey])
+
+  useEffect(() => {
+    session.setCameraLayout(layout)
+  }, [layout, session])
 
   function closeChat() {
     setReadChatCount(receivedChatCount)
@@ -192,12 +246,16 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
           {copy === 'copied' ? <Check size={18} aria-hidden="true" /> : <MailOpen size={18} aria-hidden="true" />}
         </button>
         <span className="sr-only" role="status">{copy === 'copied' ? 'Link copied' : ''}</span>
+        {focusAvailable && <button type="button" className="button secondary"
+          onClick={() => setGalleryShare(focus ? shareKey : undefined)}>
+          {focus ? 'Show everyone' : 'Focus on presentation'}
+        </button>}
         {settingsButton}
       </div>
     </header>
     <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${many ? ' many-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}${draggingFiles ? ' call-dragging' : ''}`}
       onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
-      <RoomAudio tracks={remoteAudioTracks} />
+      <RoomAudio tracks={remoteAudioTracks} getAudioContext={getAudioContext} onSpeaking={onSpeaking} />
       <div className="call-drop-overlay" data-open={draggingFiles} hidden={!draggingFiles} aria-hidden="true">
         <div className="call-drop-card">
           <Upload size={28} aria-hidden="true" />
@@ -210,7 +268,7 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         </div>}
         {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
         {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}
-        <div className={`call-stage${presentingStage ? ' presenting' : ''}${spotlightLayout ? ' camera-spotlight' : ''}`}>
+        <div ref={stageRef} className={`call-stage${presentingStage ? ' presenting' : ''}${spotlightLayout ? ' camera-spotlight' : ''}`}>
           {hasScreen && <SharedScreen name={presenterName ?? name} videoTrack={screenVideo} audioTrack={screenAudio}
             reconnecting={screenReconnecting} />}
           {spotlightLayout && <div className="spotlight-stage">{onTiles[0].element}</div>}
@@ -244,7 +302,7 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         </nav>
       </div>
       {chatOpen && <ChatPanel id={chatId} messages={messages} localColor={tileColors[uid]}
-        onSend={text => session.sendChat(text)} onClose={closeChat} />}
+        onSend={text => session.sendChat(text)} onRetry={id => session.retryDelivery(id)} onClose={closeChat} />}
     </main>
   </>
 }

@@ -19,6 +19,7 @@
     "test:e2e": "firebase emulators:exec --project demo-iconnect --only auth,database 'playwright test'"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
     "firebase": "^13.5.1",
     "jose": "^6.1.3",
     "lucide-react": "^0.562.0",

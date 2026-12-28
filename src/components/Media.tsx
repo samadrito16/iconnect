@@ -78,14 +78,29 @@ export function Avatar({ name, speaking = false }: { name: string; speaking?: bo
   </span>
 }
 
-export function RoomAudio({ tracks }: { tracks: Array<{ uid: string; name: string; track: MediaStreamTrack }> }) {
+function ParticipantAudio({ uid, name, track, mic, getAudioContext, onSpeaking }: {
+  uid: string; name: string; track: MediaStreamTrack; mic: boolean
+  getAudioContext: () => AudioContext; onSpeaking: (uid: string, speaking: boolean) => void
+}) {
+  const speaking = useSpeaking(mic ? track : undefined, getAudioContext)
+  useEffect(() => { onSpeaking(uid, speaking) }, [uid, speaking, onSpeaking])
+  useEffect(() => () => onSpeaking(uid, false), [uid, onSpeaking])
+  return <RemoteAudio track={track} label={`${name} audio`} />
+}
+
+export function RoomAudio({ tracks, getAudioContext, onSpeaking }: {
+  tracks: Array<{ uid: string; name: string; track: MediaStreamTrack; mic: boolean }>
+  getAudioContext: () => AudioContext; onSpeaking: (uid: string, speaking: boolean) => void
+}) {
   return <div className="room-audio">
-    {tracks.map(({ uid, name, track }) => <RemoteAudio key={uid} track={track} label={`${name} audio`} />)}
+    {tracks.map(track => <ParticipantAudio key={track.uid} {...track}
+      getAudioContext={getAudioContext} onSpeaking={onSpeaking} />)}
   </div>
 }
 
 export function CameraTile({
   name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext, tileColor = 'sky', viewTransitionName,
+  participantUid, remoteSpeaking,
 }: {
   name: string; track?: MediaStreamTrack; audio?: MediaStreamTrack; camera: boolean; mic: boolean
   local?: boolean; status?: string; retry?: () => void
@@ -93,11 +108,14 @@ export function CameraTile({
   getAudioContext: () => AudioContext
   tileColor?: TileColor
   viewTransitionName?: string
+  participantUid?: string; remoteSpeaking?: boolean
 }) {
-  const speaking = useSpeaking(mic ? audio : undefined, getAudioContext)
+  const localSpeaking = useSpeaking(local && mic ? audio : undefined, getAudioContext)
+  const speaking = local ? localSpeaking : Boolean(remoteSpeaking)
   const PinIcon = pinned ? PinOff : Pin
   const pinLabel = `${pinned ? 'Unpin' : 'Pin'} ${name}`
   return <article className={`camera-tile${pinned ? ' pinned' : ''}${track ? '' : ' tile-card-off'}`}
+    data-camera-uid={participantUid}
     data-tile-color={track ? undefined : tileColor}
     style={viewTransitionName ? { viewTransitionName } : undefined}
     aria-label={name}>

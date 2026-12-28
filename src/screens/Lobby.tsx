@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { applyTrackConstraints, captureInput, deviceError, microphoneMatchesSettings, restartMicrophone, stopTracks } from '../media/devices'
+import { CameraBackgroundController, handoffCameraController } from '../media/backgroundProcessor'
 import type { CallSettings } from '../settings'
 import { newRoom, validTeamCode } from '../room'
 import { resolveTeamCode } from '../firebase/room'
@@ -26,6 +27,9 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
   const previewVideo = useRef<HTMLVideoElement>(null)
   const previewStill = useRef<HTMLCanvasElement>(null)
   const capture = useRef<MediaStream | undefined>(undefined)
+  const cameraController = useRef<CameraBackgroundController | undefined>(undefined)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const handedOff = useRef(false)
   const closed = useRef(false)
   const microphoneTask = useRef(Promise.resolve())
@@ -36,6 +40,22 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
   const video = stream?.getVideoTracks()[0]
   const audio = stream?.getAudioTracks()[0]
 
+  function ensureCameraController() {
+    if (cameraController.current) return cameraController.current
+    const controller = new CameraBackgroundController(
+      settingsRef.current,
+      nextTrack => {
+        if (closed.current || handedOff.current) return
+        replaceInput('video', nextTrack ? [nextTrack] : [])
+      },
+      message => {
+        if (!closed.current && !handedOff.current) setInputError(message)
+      },
+    )
+    cameraController.current = controller
+    return controller
+  }
+
   useEffect(() => {
     closed.current = false
     const refresh = () => { void navigator.mediaDevices?.enumerateDevices().then(list => { if (!closed.current) setDevices(list) }).catch(() => {}) }
@@ -44,12 +64,18 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
     return () => {
       closed.current = true
       navigator.mediaDevices?.removeEventListener('devicechange', refresh)
-      if (!handedOff.current) stopTracks(capture.current)
+      if (!handedOff.current) {
+        cameraController.current?.dispose()
+        stopTracks(capture.current)
+      }
     }
   }, [])
 
   useEffect(() => {
-    void applyTrackConstraints(capture.current, settings, 'camera')
+    const rawCamera = cameraController.current?.sourceTrack
+    const cameraTarget = rawCamera ? new MediaStream([rawCamera]) : capture.current
+    void applyTrackConstraints(cameraTarget, settings, 'camera')
+    void cameraController.current?.updateSettings(settings)
   }, [settings])
 
   useEffect(() => {
@@ -83,7 +109,10 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
   function replaceInput(kind: InputKind, tracks: MediaStreamTrack[] = []) {
     const previous = capture.current?.getTracks() ?? []
     const keep = previous.filter(track => track.kind !== kind && track.readyState === 'live')
-    previous.filter(track => !keep.includes(track)).forEach(track => track.stop())
+    const rawSource = cameraController.current?.sourceTrack
+    previous.filter(track => !keep.includes(track) && !tracks.includes(track)).forEach(track => {
+      if (track !== rawSource) track.stop()
+    })
     for (const track of tracks) {
       track.addEventListener('ended', () => {
         if (!closed.current && !handedOff.current && capture.current?.getTracks().includes(track)) replaceInput(kind)
@@ -103,9 +132,20 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
         stopTracks(input)
         return
       }
-      replaceInput(kind, input.getTracks())
-      if (kind === 'video') setSelectedVideo(deviceId)
-      else setSelectedAudio(deviceId)
+      if (kind === 'video') {
+        const rawTrack = input.getVideoTracks()[0]
+        const activeTrack = rawTrack ? await ensureCameraController().setSourceTrack(rawTrack) : undefined
+        if (closed.current || handedOff.current) {
+          cameraController.current?.dispose()
+          stopTracks(input)
+          return
+        }
+        replaceInput('video', activeTrack ? [activeTrack] : [])
+        setSelectedVideo(deviceId)
+      } else {
+        replaceInput(kind, input.getTracks())
+        setSelectedAudio(deviceId)
+      }
       const available = await navigator.mediaDevices.enumerateDevices().catch(() => undefined)
       if (available && !closed.current) setDevices(available)
     } catch (error) {
@@ -131,6 +171,7 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
         }
       }
       setInputError('')
+      if (kind === 'video') void cameraController.current?.setSourceTrack(undefined)
       replaceInput(kind)
     } else {
       void preview(kind, deviceId)
@@ -166,7 +207,9 @@ export function Lobby({ room, error, inviteInput, onInviteChange, settings, join
       }
     }
     handedOff.current = true
-    join(id ?? newRoom(), name.trim() || 'Guest', capture.current ?? new MediaStream())
+    const streamToJoin = capture.current ?? new MediaStream()
+    if (cameraController.current) handoffCameraController(streamToJoin, cameraController.current)
+    join(id ?? newRoom(), name.trim() || 'Guest', streamToJoin)
   }
 
   return <main className="lobby">

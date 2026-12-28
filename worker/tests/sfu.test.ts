@@ -1,11 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { issueCloudflareCredentials } from '../src/credentials'
+import { encodeTargetedChunk } from '../../src/webrtc/deliveryProtocol'
 import { SfuRoom, parseSfuRequest } from '../src/sfu'
 import { TeamCodeDirectory } from '../src/teamCodes'
-import type { Roster, Seat } from '../../src/room'
+import { seats, type Roster, type Seat } from '../../src/room'
 import type { SfuRequest } from '../../src/webrtc/sfuProtocol'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 const id = 'a'.repeat(32)
 const sdp = 'v=0\r\n'
@@ -44,6 +48,72 @@ function setup() {
   }))
   return { provider, call, roster, makeRoom }
 }
+
+it('keeps 12 quiet memberships alive for an hour across alarms and object restarts', async () => {
+  const { call, provider, roster, makeRoom } = setup()
+  let now = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  for (const seat of seats) {
+    roster[seat] ??= { uid: `member-${seat}`, name: seat, mic: true, camera: false, mediaTransport: 'sfu' }
+  }
+  let room = makeRoom()
+  for (const seat of seats) {
+    const publication = { action: 'publish', channel: 'inputs', connection: id, sdp, tracks: [{ mid: '0', role: 'mic' }] } as const
+    expect((await call(seat, { ...publication, tracks: [...publication.tracks] }, undefined, room)).status).toBe(200)
+    expect((await call(seat, { action: 'ready', channel: 'inputs', connection: id }, undefined, room)).status).toBe(200)
+  }
+  const original = await (await call('1', { action: 'list' }, undefined, room)).json()
+  expect(original.publications).toHaveLength(11)
+  for (now = 40_000; now <= 3_600_000; now += 40_000) {
+    if (now % 120_000 === 0) room = makeRoom()
+    await room.alarm()
+    const snapshots = await Promise.all(seats.map(async seat => {
+      const response = await call(seat, { action: 'list' }, undefined, room)
+      expect(response.status).toBe(200)
+      return response.json()
+    }))
+    expect(snapshots[0]).toEqual(original)
+    for (const snapshot of snapshots) expect(snapshot.publications).toHaveLength(11)
+  }
+  expect(provider.mock.calls.filter(([url]) => url.endsWith('/tracks/close'))).toHaveLength(0)
+  now += 150_000
+  await room.alarm()
+  expect((await (await call('1', { action: 'list' }, undefined, room)).json()).publications).toEqual([])
+})
+
+it('negotiates independent connections concurrently and discards a result after leave', async () => {
+  const { call, provider, roster } = setup()
+  for (const seat of seats) {
+    roster[seat] ??= { uid: `member-${seat}`, name: seat, mic: true, camera: false, mediaTransport: 'sfu' }
+  }
+  let release!: () => void
+  const negotiations = new Promise<void>(resolve => { release = resolve })
+  const original = provider.getMockImplementation()!
+  let waiting = 0
+  provider.mockImplementation(async (url, init) => {
+    if (url.endsWith('/tracks/new')) {
+      waiting++
+      await negotiations
+    }
+    return original(url, init)
+  })
+  const publish: SfuRequest = { action: 'publish', channel: 'inputs', connection: id, sdp, tracks: [{ mid: '0', role: 'mic' }] }
+  const requests = seats.map(seat => call(seat, publish))
+  try {
+    await vi.waitFor(() => expect(waiting).toBe(seats.length))
+    expect(await (await call('2', { action: 'list' })).json()).toEqual({ publications: [] })
+    expect((await call('1', { action: 'leave' })).status).toBe(200)
+  } finally {
+    release()
+  }
+  const [departed, ...remaining] = await Promise.all(requests)
+  expect(departed.status).toBe(409)
+  expect(remaining.every(response => response.ok)).toBe(true)
+  for (const seat of seats.slice(1)) {
+    expect((await call(seat, { action: 'ready', channel: 'inputs', connection: id })).status).toBe(200)
+  }
+  expect((await (await call('2', { action: 'list' })).json()).publications).toHaveLength(10)
+})
 
 it('issues Cloudflare TURN credentials with TLS port 443 and a bounded expiry', async () => {
   const fetch = vi.fn(async () => Response.json({
@@ -244,6 +314,70 @@ it('broadcasts live presenter screen tracks over hibernated WebSockets without s
   expect(lastMessage.publications).toEqual([expect.objectContaining({ uid: 'alex', role: 'screen' })])
 })
 
+it('switches camera layers by receiving MID independently without replacing the receiver', async () => {
+  const { call, provider, roster } = setup()
+  roster[3] = { uid: 'casey', name: 'Casey', mic: true, camera: true, mediaTransport: 'sfu' }
+  const offer = sdp + 'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=simulcast:send a;b;c\r\n'
+  const original = provider.getMockImplementation()!
+  let failLayer = false
+  provider.mockImplementation(async (url, init) => {
+    const body = init.body && JSON.parse(String(init.body))
+    if (url.endsWith('/tracks/new')) {
+      const publishing = Boolean(body.sessionDescription)
+      return Response.json({
+        sessionDescription: publishing ? { type: 'answer', sdp: offer.replace('simulcast:send', 'simulcast:recv') } : { type: 'offer', sdp },
+        tracks: body.tracks.map((track: { trackName: string; mid?: string }, index: number) =>
+          ({ trackName: track.trackName, mid: track.mid ?? String(index) })),
+      })
+    }
+    if (url.endsWith('/tracks/update')) {
+      return Response.json({ tracks: body.tracks.map(({ mid }: { mid: string }) => ({
+        mid, ...(failLayer && { errorCode: 'update_track_error' }),
+      })) })
+    }
+    return original(url, init)
+  })
+  const published = await call('1', { action: 'publish', channel: 'inputs', connection: id, sdp: offer,
+    tracks: [{ mid: '0', role: 'mic' }, { mid: '1', role: 'camera' }] })
+  expect((await published.json()).cameraLayers).toEqual(['a', 'b', 'c'])
+  expect((await call('1', { action: 'ready', channel: 'inputs', connection: id })).status).toBe(200)
+  const { publications } = await (await call('2', { action: 'list' })).json()
+  expect(publications).toEqual([
+    expect.objectContaining({ role: 'mic' }), expect.objectContaining({ role: 'camera', rids: ['a', 'b', 'c'] }),
+  ])
+  const [mic, camera] = publications
+  const ids = [mic.id, camera.id]
+  for (const [seat, rid] of [['2', 'c'], ['3', 'a']] as const) {
+    const response = await call(seat, { action: 'subscribe', ids, connection: id, layers: { [camera.id]: rid } })
+    expect((await response.json()).tracks[1]).toMatchObject({ preferredRid: rid, mid: '1' })
+    expect((await call(seat, { action: 'answer', connection: id, sdp })).status).toBe(200)
+  }
+  const newRequests = () => provider.mock.calls.filter(([url]) => url.endsWith('/tracks/new'))
+  expect(newRequests().slice(1).map(([, init]) => JSON.parse(String(init.body)).tracks[1].simulcast.preferredRid))
+    .toEqual(['c', 'a'])
+
+  const upgrade = { action: 'subscribe', ids, connection: id, layers: { [camera.id]: 'b' } } as const
+  failLayer = true
+  const failed = await (await call('2', upgrade)).json()
+  expect(failed.tracks[1].preferredRid).toBe('c')
+  expect(failed.description).toBeUndefined()
+  failLayer = false
+  const switched = await (await call('2', upgrade)).json()
+  expect(switched.description).toBeUndefined()
+  expect(switched.tracks.map((track: { mid: string }) => track.mid)).toEqual(['0', '1'])
+  expect(switched.tracks[1].preferredRid).toBe('b')
+  expect(newRequests()).toHaveLength(3)
+  expect(provider.mock.calls.filter(([url]) => url.endsWith('/tracks/update')).map(([url]) => url))
+    .toEqual([expect.stringContaining('/session-2/'), expect.stringContaining('/session-2/')])
+
+  const hidden = await (await call('2', { action: 'subscribe', connection: id, ids: [mic.id] })).json()
+  expect(hidden.tracks).toEqual([expect.objectContaining({ id: mic.id, mid: '0' })])
+  expect(hidden.description).toBeUndefined()
+  expect(provider.mock.calls.filter(([url]) => url.endsWith('/tracks/close')).map(([, init]) => JSON.parse(String(init.body)).tracks))
+    .toEqual([[{ mid: '1' }]])
+  expect(parseSfuRequest({ ...upgrade, layers: { [mic.id]: 'unadvertised' } })).toBeUndefined()
+})
+
 it('supports incremental subscribe without recreating the SFU session and relays chat/media over WebSocket', async () => {
   const state = new Map<string, unknown>()
   const sockets: Array<{
@@ -343,6 +477,14 @@ it('supports incremental subscribe without recreating the SFU session and relays
     }),
   }))).json() as { tracks: Array<{ id: string; mid: string }>; description?: RTCSessionDescriptionInit }
   expect(sub1.description).toBeDefined()
+  // A second subscription must wait until the browser answers the current offer.
+  expect((await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'subscribe', connection: id, ids: [alexTrack, caseyTrack] },
+    }),
+  }))).status).toBe(409)
   const alexMid = sub1.tracks[0].mid
   await room.fetch(new Request('https://room.test', {
     method: 'POST',
@@ -398,15 +540,42 @@ it('supports incremental subscribe without recreating the SFU session and relays
     method: 'POST', headers: { Upgrade: 'websocket' },
     body: JSON.stringify({ uid: 'bryn', seat: '2', client: '2'.repeat(32), roster, request: { action: 'list' } }),
   }))
-  room.webSocketMessage(sockets[0] as never, JSON.stringify({ type: 'chat', payload: '{"id":"1","text":"hi","sentAt":1}' }))
+  await room.webSocketMessage(sockets[0] as never, JSON.stringify({ type: 'chat', payload: '{"id":"1","text":"hi","sentAt":1}' }))
   expect(JSON.parse(String(sockets[1].sent.at(-1)))).toEqual({
     type: 'chat', from: 'alex', payload: '{"id":"1","text":"hi","sentAt":1}',
   })
   const chunk = new Uint8Array([1, 2, 3, 4]).buffer
-  room.webSocketMessage(sockets[0] as never, chunk)
+  await room.webSocketMessage(sockets[0] as never, chunk)
   const receivedBin = sockets[1].sent.at(-1) as ArrayBuffer
   expect(receivedBin).toBeInstanceOf(ArrayBuffer)
   const decoded = new Uint8Array(receivedBin)
   expect(new TextDecoder().decode(decoded.subarray(1, 1 + decoded[0]))).toBe('alex')
   expect(Array.from(decoded.subarray(1 + decoded[0]))).toEqual([1, 2, 3, 4])
+
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST', headers: { Upgrade: 'websocket' },
+    body: JSON.stringify({ uid: 'casey', seat: '3', client: '3'.repeat(32), roster, request: { action: 'list' } }),
+  }))
+  const lateMessages = sockets[2].sent.length
+  await room.webSocketMessage(sockets[0] as never, JSON.stringify({ type: 'chat', payload: 'targeted', to: ['bryn'] }))
+  expect(JSON.parse(String(sockets[1].sent.at(-1)))).toEqual({
+    type: 'chat', from: 'alex', payload: 'targeted', receipt: true,
+  })
+  expect(sockets[2].sent).toHaveLength(lateMessages)
+  await room.webSocketMessage(sockets[0] as never, encodeTargetedChunk(chunk, ['bryn']))
+  expect(sockets[2].sent).toHaveLength(lateMessages)
+  expect(sockets[1].sent.at(-1)).toEqual(receivedBin)
+  await room.webSocketMessage(sockets[1] as never, JSON.stringify({ type: 'receipt', payload: 'file-id', to: ['alex'] }))
+  expect(JSON.parse(String(sockets[0].sent.at(-1)))).toMatchObject({ type: 'receipt', from: 'bryn', payload: 'file-id' })
+  expect(sockets[2].sent).toHaveLength(lateMessages)
+
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({ uid: 'bryn', seat: '2', client: '2'.repeat(32), roster, request: { action: 'leave' } }),
+  }))
+  const afterLeave = sockets.map(socket => socket.sent.length)
+  await room.webSocketMessage(sockets[1] as never, JSON.stringify({ type: 'receipt', payload: 'file-id', to: ['alex'] }))
+  await room.webSocketMessage(sockets[0] as never, encodeTargetedChunk(chunk, ['bryn']))
+  expect(sockets.map(socket => socket.sent.length)).toEqual(afterLeave)
+
 })

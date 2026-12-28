@@ -1,8 +1,9 @@
+import { decodeTargetedChunk, validRecipients } from '../../src/webrtc/deliveryProtocol'
 import { newRoom, validRoom, type Roster, type Seat } from '../../src/room'
-import { rolesForChannel, type Publication, type SfuChannel, type SfuRequest } from '../../src/webrtc/sfuProtocol'
+import { cameraRids, publicationsChanged, rolesForChannel, type CameraRid, type Subscription, type Publication, type SfuChannel, type SfuRequest } from '../../src/webrtc/sfuProtocol'
 
 const leaseMs = 150_000
-type Track = Publication & { mid: string }
+type Track = Subscription & { mid: string }
 type Connection = {
   id: string
   session: string
@@ -13,6 +14,7 @@ type Member = {
   uid: string
   client: string
   expires: number
+  generation?: string
   channels: Partial<Record<SfuChannel, Connection>>
 }
 type Members = Partial<Record<Seat, Member>>
@@ -21,7 +23,7 @@ type Context = {
 }
 type TrackResult = { mid?: string; trackName?: string; errorCode?: string }
 type SfuResult = { sessionId?: string; sessionDescription?: RTCSessionDescriptionInit; tracks?: TrackResult[]; errorCode?: string }
-type SfuSocketAttachment = { uid: string; seat: Seat; client: string }
+type SfuSocketAttachment = { uid: string; seat: Seat; client: string; generation?: string }
 type SfuSocket = {
   accept?(): void
   serializeAttachment?(value: SfuSocketAttachment): void
@@ -40,6 +42,7 @@ interface SfuState {
   storage: Storage
   acceptWebSocket?(ws: SfuSocket): void
   getWebSockets?(): SfuSocket[]
+  waitUntil?(task: Promise<unknown>): void
 }
 export interface RoomNamespace {
   idFromName(name: string): unknown
@@ -63,7 +66,13 @@ export function parseSfuRequest(input: unknown): SfuRequest | undefined {
   if (!validRoom(connection)) return
   if (action === 'answer' && validSdp(sdp)) return { action, connection, sdp }
   if (action === 'subscribe' && Array.isArray(ids) && ids.length > 0 && ids.length <= 26 &&
-      ids.every(validRoom) && new Set(ids).size === ids.length) return { action, connection, ids }
+      ids.every(validRoom) && new Set(ids).size === ids.length) {
+    const layers = data.layers
+    if (layers === undefined) return { action, connection, ids }
+    if (!layers || typeof layers !== 'object' || Array.isArray(layers) ||
+        !Object.entries(layers).every(([id, rid]) => ids.includes(id) && cameraRids.includes(rid as CameraRid))) return
+    return { action, connection, ids, layers: layers as Record<string, CameraRid> }
+  }
   if (action === 'close' && (channel === 'inputs' || channel === 'screen' || channel === 'receive')) {
     return { action, channel, connection }
   }
@@ -77,11 +86,25 @@ export function parseSfuRequest(input: unknown): SfuRequest | undefined {
   return { action, connection, channel, sdp, tracks }
 }
 
+function simulcastRids(sdp: string | undefined, mid: string, direction: 'send' | 'recv') {
+  const video = sdp?.split(/(?=^m=)/m).find(section =>
+    section.startsWith('m=video ') && section.split(/\r?\n/).includes(`a=mid:${mid}`))
+  const list = video?.split(/\r?\n/).find(line => line.startsWith(`a=simulcast:${direction} `))
+  const rids = list?.split(' ')[1]?.split(/[;,]/).map(rid => rid.replace(/^~/, ''))
+  return cameraRids.filter(rid => rids?.includes(rid))
+}
+
+function simulcastPolicy(rid: CameraRid) {
+  return { preferredRid: rid, priorityOrdering: 'asciibetical', ridNotAvailable: 'asciibetical' }
+}
+
 export class SfuRoom {
   private queue = Promise.resolve()
-  private dirty = false
+  private channelQueues = new Map<string, Promise<unknown>>()
   private presenterLoaded = false
   private currentPresenter?: string
+  private liveMembers?: Members
+  private loadingMembers?: Promise<Members>
   private sockets = new Set<SfuSocket>()
   private socketAttachments = new Map<SfuSocket, SfuSocketAttachment>()
   private chatBuckets = new WeakMap<SfuSocket, { count: number; resetAt: number }>()
@@ -100,71 +123,102 @@ export class SfuRoom {
         seat: context.seat,
         client: context.client,
       }
-      if (this.state.acceptWebSocket) {
-        this.state.acceptWebSocket(server)
-        server.serializeAttachment?.(attachment)
-      } else {
-        server.accept?.()
-        this.sockets.add(server)
-        this.socketAttachments.set(server, attachment)
-        const cleanup = () => {
-          this.sockets.delete(server)
-          this.socketAttachments.delete(server)
+      await this.inRoom(async () => {
+        const snapshot = await this.updateMembership(context)
+        attachment.generation = snapshot.member?.generation
+        if (this.state.acceptWebSocket) {
+          this.state.acceptWebSocket(server)
+          server.serializeAttachment?.(attachment)
+        } else {
+          server.accept?.()
+          this.sockets.add(server)
+          this.socketAttachments.set(server, attachment)
+          const cleanup = () => {
+            this.sockets.delete(server)
+            this.socketAttachments.delete(server)
+          }
+          server.addEventListener('close', cleanup)
+          server.addEventListener('error', cleanup)
+          server.addEventListener('message', event => {
+            void this.webSocketMessage(server, event?.data as string | ArrayBuffer).catch(() => {})
+          })
         }
-        server.addEventListener('close', cleanup)
-        server.addEventListener('error', cleanup)
-        server.addEventListener('message', event => this.webSocketMessage(server, event?.data as string | ArrayBuffer))
-      }
-      const task = this.queue.then(() => this.execute(context))
-      this.queue = task.then(() => {}, () => {})
-      await task.catch(() => {})
+        this.sendPublications(server, snapshot.publications)
+      })
       const headers = context.protocol ? { 'Sec-WebSocket-Protocol': context.protocol } : undefined
       return new Response(null, { status: 101, headers, webSocket: pair[0] } as ResponseInit)
     }
     const context = await request.json() as Context
-    const task = this.queue.then(() => this.execute(context))
-    this.queue = task.then(() => {}, () => {})
     try {
-      return Response.json(await task)
+      const { request: operation, seat } = context
+      if (operation.action === 'list' || operation.action === 'leave') {
+        const snapshot = await this.inRoom(() => this.updateMembership(context))
+        return Response.json(operation.action === 'list' ? { publications: snapshot.publications } : {})
+      }
+      const channel = 'channel' in operation ? operation.channel : 'receive'
+      const { member } = await this.inRoom(() => this.updateMembership(context))
+      if (!member) throw new Rejected(409, 'The media connection has been replaced')
+      return Response.json(await this.inChannel(seat, channel, () => this.negotiate(context, channel, member)))
     } catch (error) {
       if (error instanceof Rejected) return Response.json({ error: error.message }, { status: error.status })
       return Response.json({ error: 'Cloudflare media is temporarily unavailable' }, { status: 502 })
     }
   }
 
-  webSocketMessage(ws: SfuSocket, data: string | ArrayBuffer | ArrayBufferView) {
-    let attachment: SfuSocketAttachment | undefined
-    try { attachment = ws.deserializeAttachment?.() ?? this.socketAttachments.get(ws) }
-    catch { attachment = this.socketAttachments.get(ws) }
-    if (!attachment) return
-    const targets = this.state.getWebSockets?.() ?? [...this.sockets]
+  private socketMember(ws: SfuSocket, members: Members) {
+    try {
+      const attachment = ws.deserializeAttachment?.() ?? this.socketAttachments.get(ws)
+      const member = attachment && members[attachment.seat]
+      if (member && member.uid === attachment?.uid && member.client === attachment.client &&
+          member.expires > Date.now() && member.generation === attachment.generation) return member
+    } catch { /* Ignore sockets with missing or invalid attachments. */ }
+  }
+
+  async webSocketMessage(ws: SfuSocket, data: string | ArrayBuffer | ArrayBufferView) {
+    const members = this.liveMembers ?? await (this.loadingMembers ??= this.inRoom(async () => {
+      return this.liveMembers ??= await this.members()
+    }).finally(() => { this.loadingMembers = undefined }))
+    const sender = this.socketMember(ws, members)
+    if (!sender) return
     if (typeof data === 'string') {
-      if (data.length > 10_000) return
-      let parsed: { type?: unknown; payload?: unknown }
-      try { parsed = JSON.parse(data) as { type?: unknown; payload?: unknown } }
+      if (data.length > 28_000) return
+      let parsed: { type?: unknown; payload?: unknown; to?: unknown }
+      try { parsed = JSON.parse(data) as typeof parsed }
       catch { return }
-      if ((parsed.type !== 'chat' && parsed.type !== 'media-control') ||
+      if (!parsed || (parsed.type !== 'chat' && parsed.type !== 'media-control' && parsed.type !== 'receipt') ||
           typeof parsed.payload !== 'string' || !parsed.payload || parsed.payload.length > 8192) return
+      const recipients = validRecipients(parsed.to) ? parsed.to : undefined
+      if (parsed.to !== undefined && !recipients) return
+      if (parsed.type === 'receipt' && (recipients?.length !== 1 || parsed.payload.length > 80)) return
       if (parsed.type === 'chat' && !this.allowChat(ws)) return
-      const frame = JSON.stringify({ type: parsed.type, from: attachment.uid, payload: parsed.payload })
-      for (const socket of targets) {
-        if (socket === ws) continue
-        try { socket.send(frame) } catch { this.dropSocket(socket) }
-      }
+      const frame = JSON.stringify({ type: parsed.type, from: sender.uid, payload: parsed.payload, ...(recipients && { receipt: true }) })
+      this.forward(sender.uid, members, frame, recipients)
       return
     }
     const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
       ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : undefined
     if (!bytes || bytes.byteLength < 2 || bytes.byteLength > 64 * 1024) return
-    const uidBytes = new TextEncoder().encode(attachment.uid)
+    const targeted = bytes[0] === 0 ? decodeTargetedChunk(bytes) : undefined
+    if (bytes[0] === 0 && !targeted) return
+    const payload = targeted?.bytes ?? bytes
+    const uidBytes = new TextEncoder().encode(sender.uid)
     if (!uidBytes.byteLength || uidBytes.byteLength > 255) return
-    const frame = new Uint8Array(1 + uidBytes.byteLength + bytes.byteLength)
+    const frame = new Uint8Array(1 + uidBytes.byteLength + payload.byteLength)
     frame[0] = uidBytes.byteLength
     frame.set(uidBytes, 1)
-    frame.set(bytes, 1 + uidBytes.byteLength)
-    for (const socket of targets) {
-      if (socket === ws) continue
-      try { socket.send(frame.buffer) } catch { this.dropSocket(socket) }
+    frame.set(payload, 1 + uidBytes.byteLength)
+    this.forward(sender.uid, members, frame.buffer, targeted?.recipients)
+  }
+
+  private forward(sender: string, members: Members, frame: string | ArrayBuffer, recipients?: readonly string[]) {
+    const sent = new Set([sender])
+    for (const socket of [...(this.state.getWebSockets?.() ?? this.sockets)].reverse()) {
+      const target = this.socketMember(socket, members)
+      if (!target || sent.has(target.uid) || (recipients && !recipients.includes(target.uid))) continue
+      try {
+        socket.send(frame)
+        sent.add(target.uid)
+      } catch { this.dropSocket(socket) }
     }
   }
 
@@ -193,15 +247,32 @@ export class SfuRoom {
     return true
   }
 
+  private inRoom<T>(run: () => Promise<T>): Promise<T> {
+    const task = this.queue.then(run)
+    this.queue = task.then(() => {}, () => {})
+    return task
+  }
+
+  private inChannel<T>(seat: Seat, channel: SfuChannel, run: () => Promise<T>): Promise<T> {
+    const key = `${seat}:${channel}`
+    const task = (this.channelQueues.get(key) ?? Promise.resolve()).catch(() => {}).then(run)
+    this.channelQueues.set(key, task)
+    return task.finally(() => {
+      if (this.channelQueues.get(key) === task) this.channelQueues.delete(key)
+    })
+  }
+
   async alarm() {
-    const task = this.queue.then(async () => {
+    await this.inRoom(async () => {
       const members = await this.members()
       const presenter = await this.presenter()
-      await this.prune(members)
-      await this.save(members, presenter)
+      const before = this.publicationKey(members, presenter)
+      const retired = this.prune(members)
+      if (retired.length) {
+        await this.save(members, presenter, before)
+        for (const [seat, member] of retired) this.retire(seat, member)
+      } else await this.scheduleExpiry(members)
     })
-    this.queue = task.then(() => {}, () => {})
-    await task
   }
 
   private members() { return this.state.storage.get<Members>('members').then(value => value ?? {}) }
@@ -214,101 +285,148 @@ export class SfuRoom {
     return this.currentPresenter
   }
 
-  private async save(members: Members, presenter: string | undefined) {
-    if (!this.dirty) return
+  private async save(members: Members, presenter: string | undefined, before: string) {
     await this.state.storage.put('members', members)
-    this.dirty = false
-    this.broadcast(members, presenter)
+    this.liveMembers = members
+    await this.scheduleExpiry(members)
+    if (this.publicationKey(members, presenter) !== before) this.broadcast(members, presenter)
+  }
+
+  private async scheduleExpiry(members: Members) {
     const next = Math.min(...Object.values(members).map(member => member.expires))
-    if (Number.isFinite(next)) {
-      const alarm = await this.state.storage.getAlarm()
-      if (alarm === null || alarm < Date.now() || alarm > next) await this.state.storage.setAlarm(next)
-    }
+    if (!Number.isFinite(next)) return
+    const alarm = await this.state.storage.getAlarm()
+    if (alarm !== next) await this.state.storage.setAlarm(next)
+  }
+
+  private publications(members: Members, presenter: string | undefined, excludeUid?: string) {
+    return Object.values(members).flatMap(member => {
+      if (member.uid === excludeUid) return []
+      return (['inputs', 'screen'] as const).flatMap(channel => {
+        const connection = member.channels[channel]
+        return connection?.ready && (channel !== 'screen' || presenter === member.uid)
+          ? connection.tracks.map(track => ({ track, session: connection.session })) : []
+      })
+    })
+  }
+
+  private publicTracks(publications: ReturnType<SfuRoom['publications']>): Publication[] {
+    return publications.map(({ track: { id, uid, role, rids } }) => ({ id, uid, role, ...(rids && { rids }) }))
+  }
+
+  private publicationKey(members: Members, presenter?: string) {
+    return JSON.stringify(this.publicTracks(this.publications(members, presenter)))
+  }
+
+  private sendPublications(socket: SfuSocket, publications: Publication[]) {
+    try { socket.send(JSON.stringify({ type: 'publications', publications, delivery: true })) }
+    catch { this.dropSocket(socket) }
   }
 
   private broadcast(members: Members, presenter: string | undefined) {
-    const targets = this.state.getWebSockets?.() ?? [...this.sockets]
-    for (const socket of targets) {
-      let attachment: SfuSocketAttachment | undefined
-      try { attachment = socket.deserializeAttachment?.() ?? this.socketAttachments.get(socket) }
-      catch { attachment = this.socketAttachments.get(socket) }
-      if (!attachment) continue
-      const publications = Object.values(members).flatMap(other => {
-        if (other.uid === attachment.uid) return []
-        return (['inputs', 'screen'] as const).flatMap(channel => {
-          const connection = other.channels[channel]
-          return connection?.ready && (channel !== 'screen' || presenter === other.uid)
-            ? connection.tracks.map(track => ({ id: track.id, uid: track.uid, role: track.role })) : []
-        })
-      })
-      try { socket.send(JSON.stringify({ type: 'publications', publications })) } catch {
-        this.sockets.delete(socket)
-        this.socketAttachments.delete(socket)
-      }
+    for (const socket of this.state.getWebSockets?.() ?? this.sockets) {
+      const member = this.socketMember(socket, members)
+      if (member) this.sendPublications(socket, this.publicTracks(this.publications(members, presenter, member.uid)))
     }
   }
 
-  private async prune(members: Members, roster?: Roster) {
-    await Promise.all(Object.entries(members).map(async ([key, member]) => {
-      const seat = key as Seat
-      if (member.expires > Date.now() && (!roster || roster[seat]?.uid === member.uid)) return
-      delete members[seat]
-      this.dirty = true
-      await this.stopMember(member)
-    }))
+  private retire(seat: Seat, member: Member) {
+    for (const channel of ['inputs', 'screen', 'receive'] as const) {
+      if (!member.channels[channel]) continue
+      const cleanup = this.inChannel(seat, channel, () => this.remove(member.channels, channel)).catch(() => {})
+      this.state.waitUntil?.(cleanup)
+    }
   }
 
-  private async execute({ uid, seat, roster, presenter, client, request }: Context) {
+  private prune(members: Members, roster?: Roster) {
+    const retired: Array<[Seat, Member]> = []
+    for (const [key, member] of Object.entries(members)) {
+      const seat = key as Seat
+      if (member.expires > Date.now() && (!roster || roster[seat]?.uid === member.uid)) continue
+      delete members[seat]
+      retired.push([seat, member])
+    }
+    return retired
+  }
+
+  private async updateMembership({ uid, seat, roster, presenter, client, request }: Context) {
     const members = await this.members()
     const previousPresenter = await this.presenter()
+    const before = this.publicationKey(members, previousPresenter)
     if (presenter !== previousPresenter) {
-      this.currentPresenter = presenter
-      this.presenterLoaded = true
       await this.state.storage.put('presenter', presenter ?? null)
-      this.dirty = true
+      this.currentPresenter = presenter
     }
-    await this.prune(members, roster)
+    const retired = this.prune(members, roster)
+    const persist = async () => {
+      await this.save(members, presenter, before)
+      for (const [seat, member] of retired) this.retire(seat, member)
+    }
     const previous = members[seat]
     if (request.action === 'leave') {
       if (previous?.client === client) {
         delete members[seat]
-        this.dirty = true
-        await this.stopMember(previous)
+        retired.push([seat, previous])
       }
-      await this.save(members, presenter)
-      return {}
+      await persist()
+      return { publications: [] }
     }
     if (previous && previous.client !== client && request.action !== 'list') {
+      await persist()
       throw new Rejected(409, 'The media connection has been replaced')
     }
-    if (previous && previous.client !== client) {
-      await this.stopMember(previous)
-      this.dirty = true
-    }
-    const member = previous?.client === client ? previous : { uid, client, channels: {}, expires: 0 }
-    if (request.action !== 'list') this.dirty = true
+    if (previous && previous.client !== client) retired.push([seat, previous])
+    const member = previous?.client === client ? previous : { uid, client, channels: {}, expires: 0, generation: newRoom() }
     member.expires = Date.now() + leaseMs
     members[seat] = member
-    try {
-      return await this.operate(members, member, presenter, request)
-    } finally {
-      await this.save(members, presenter)
-    }
+    await persist()
+    return { member, publications: this.publicTracks(this.publications(members, presenter, uid)) }
   }
 
-  private async operate(members: Members, member: Member, presenter: string | undefined, request: SfuRequest) {
-    const { channels, uid } = member
-    const publications = Object.values(members).flatMap(other => {
-      if (other.uid === uid) return []
-      return (['inputs', 'screen'] as const).flatMap(channel => {
-        const connection = other.channels[channel]
-        return connection?.ready && (channel !== 'screen' || presenter === other.uid)
-          ? connection.tracks.map(track => ({ track, session: connection.session })) : []
-      })
+  private sameMembership(active: Member | undefined, expected: Member): active is Member {
+    return active !== undefined && active.uid === expected.uid && active.client === expected.client &&
+      active.generation === expected.generation
+  }
+
+  private async negotiate(context: Context, channel: SfuChannel, expected: Member) {
+    const { member, sources, presenter } = await this.inRoom(async () => {
+      const members = await this.members()
+      const member = members[context.seat]
+      if (!this.sameMembership(member, expected)) throw new Rejected(409, 'The media connection has been replaced')
+      const presenter = await this.presenter()
+      return { member, presenter, sources: this.publications(members, presenter, member.uid) }
     })
+    const original = member.channels[channel]
+    const result = await this.operate(sources, member, presenter, context.request).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    // Merge just this channel. Other connections may have changed during the provider request.
+    const current = await this.inRoom(async () => {
+      const members = await this.members()
+      const active = members[context.seat]
+      if (!this.sameMembership(active, member)) return false
+      const presenter = await this.presenter()
+      const before = this.publicationKey(members, presenter)
+      const updated = member.channels[channel]
+      if (updated) active.channels[channel] = updated
+      else delete active.channels[channel]
+      await this.save(members, presenter, before)
+      return true
+    })
+    if (!current) {
+      if (member.channels[channel]?.session !== original?.session) await this.remove(member.channels, channel)
+      throw new Rejected(409, 'The media connection has been replaced')
+    }
+    if (!result.ok) throw result.error
+    return result.value
+  }
+
+  private async operate(
+    publications: ReturnType<SfuRoom['publications']>, member: Member, presenter: string | undefined, request: SfuRequest,
+  ) {
+    const { channels, uid } = member
     switch (request.action) {
-      case 'list':
-        return { publications: publications.map(({ track: { id, uid, role } }) => ({ id, uid, role })) }
       case 'publish': {
         const { channel, connection, tracks, sdp } = request
         if (channel === 'screen' && presenter !== uid) throw new Rejected(403, 'The presenter seat is required')
@@ -318,8 +436,16 @@ export class SfuRoom {
           sessionDescription: { type: 'offer', sdp },
           tracks: owned.map(({ id, mid }) => ({ location: 'local', mid, trackName: id })),
         }), 'answer')
+        for (const track of value.connection.tracks) {
+          if (track.role !== 'camera') continue
+          const offered = simulcastRids(sdp, track.mid, 'send')
+          const accepted = simulcastRids(value.description.sdp, track.mid, 'recv')
+          const rids = offered.filter(rid => accepted.includes(rid))
+          if (rids.length > 1) track.rids = rids
+        }
         channels[channel] = value.connection
-        return { description: value.description }
+        const cameraLayers = value.connection.tracks.find(track => track.role === 'camera')?.rids
+        return { description: value.description, ...(cameraLayers && { cameraLayers }) }
       }
       case 'ready': {
         this.current(channels, request.channel, request.connection).ready = true
@@ -327,22 +453,45 @@ export class SfuRoom {
       }
       case 'subscribe': {
         const selected = request.ids.map(id => publications.find(({ track }) => track.id === id))
-        if (!selected.every(item => item !== undefined)) throw new Rejected(409, 'The available tracks have changed')
+        if (!selected.every(item => item !== undefined)) throw new Rejected(409, publicationsChanged)
+        const wanted = selected.map(({ track, session }) => {
+          const preference = request.layers?.[track.id]
+          const preferredRid = track.rids?.includes(preference as CameraRid) ? preference : undefined
+          return { track: { ...track, preferredRid }, session }
+        })
+        const cloudflareTracks = (entries: typeof wanted) => entries.map(({ track, session }) => ({
+          location: 'remote', sessionId: session, trackName: track.id,
+          ...(track.preferredRid && { simulcast: simulcastPolicy(track.preferredRid) }),
+        }))
         const existing = channels.receive
-        if (existing && existing.id === request.connection && existing.ready) {
+        if (existing?.id === request.connection) {
+          if (!existing.ready) throw new Rejected(409, 'The subscription is awaiting its answer')
           const wantedIds = new Set(request.ids)
           const removed = existing.tracks.filter(track => !wantedIds.has(track.id))
           const kept = existing.tracks.filter(track => wantedIds.has(track.id))
           const keptIds = new Set(kept.map(track => track.id))
-          const added = selected.filter(({ track }) => !keptIds.has(track.id))
+          const added = wanted.filter(({ track }) => !keptIds.has(track.id))
           if (removed.length) await this.stop(existing.session, removed)
+          const updates = kept.flatMap(track => {
+            const rid = wanted.find(item => item.track.id === track.id)?.track.preferredRid
+            return rid && rid !== track.preferredRid ? [{ track, rid }] : []
+          })
+          if (updates.length) {
+            const result = await this.api(`/sessions/${existing.session}/tracks/update`, 'PUT', {
+              tracks: updates.map(({ track, rid }) => ({ mid: track.mid, simulcast: simulcastPolicy(rid) })),
+            }).catch(() => undefined)
+            for (const { track, rid } of updates) {
+              const applied = result?.tracks?.find(item => item.mid === track.mid)
+              if (applied && !applied.errorCode) track.preferredRid = rid
+            }
+          }
           if (!added.length) {
             existing.tracks = kept
             return { tracks: kept }
           }
           const addedTracks = added.map(({ track }) => ({ ...track }))
           const result = await this.api(`/sessions/${existing.session}/tracks/new`, 'POST', {
-            tracks: added.map(({ track, session: source }) => ({ location: 'remote', sessionId: source, trackName: track.id })),
+            tracks: cloudflareTracks(added),
           })
           const description = result.sessionDescription
           if (description?.type !== 'offer' || !validSdp(description.sdp)) throw new Error('Missing media description')
@@ -357,10 +506,10 @@ export class SfuRoom {
           existing.ready = false
           return { description, tracks: existing.tracks }
         }
-        const tracks = selected.map(({ track }) => ({ ...track }))
+        const tracks = wanted.map(({ track }) => track)
         await this.remove(channels, 'receive')
         const value = await this.allocate(request.connection, tracks, session => this.api(`/sessions/${session}/tracks/new`, 'POST', {
-          tracks: selected.map(({ track, session: source }) => ({ location: 'remote', sessionId: source, trackName: track.id })),
+          tracks: cloudflareTracks(wanted),
         }), 'offer')
         channels.receive = value.connection
         return { description: value.description, tracks }
@@ -415,10 +564,6 @@ export class SfuRoom {
     if (!connection) return
     delete channels[channel]
     await this.stop(connection.session, connection.tracks).catch(() => {})
-  }
-
-  private async stopMember({ channels }: Member) {
-    await Promise.all((['inputs', 'screen', 'receive'] as const).map(channel => this.remove(channels, channel)))
   }
 
   private async stop(session: string, tracks: Track[]) {

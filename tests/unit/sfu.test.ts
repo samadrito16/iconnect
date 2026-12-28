@@ -1,0 +1,219 @@
+import { setMaxListeners } from 'node:events'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { RoomConnection } from '../../src/firebase/room'
+import { DEFAULT_SETTINGS } from '../../src/settings'
+import type { RelayCredentials } from '../../src/webrtc/ice'
+import { SfuMedia } from '../../src/webrtc/sfu'
+
+vi.mock('../../src/config', () => ({ stun: [], turnEndpoint: 'https://worker.test/turn-credentials' }))
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('uses socket snapshots, keeps healthy media through socket loss and gives ICE time to recover', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  vi.stubGlobal('window', new EventTarget())
+  const sockets: FakeSocket[] = []
+  const frames: string[] = []
+  class FakeSocket {
+    static OPEN = 1
+    static CONNECTING = 0
+    readyState = FakeSocket.OPEN
+    onmessage?: (event: { data: string }) => void
+    onclose?: () => void
+    constructor() { sockets.push(this) }
+    send(frame: string) { frames.push(frame) }
+    snapshot(publications: unknown[], delivery = false) {
+      this.onmessage?.({ data: JSON.stringify({ type: 'publications', publications, delivery }) })
+    }
+    close() {
+      this.readyState = 3
+      this.onclose?.()
+    }
+  }
+  vi.stubGlobal('WebSocket', FakeSocket)
+  const connections: FakePeer[] = []
+  class FakePeer extends EventTarget {
+    connectionState = 'connected'
+    iceConnectionState = 'connected'
+    iceGatheringState = 'complete'
+    localDescription?: RTCSessionDescriptionInit
+    constructor() {
+      super()
+      connections.push(this)
+    }
+    async setRemoteDescription() {}
+    async createAnswer() { return { type: 'answer', sdp: 'v=0\r\n' } as const }
+    async setLocalDescription(value: RTCSessionDescriptionInit) { this.localDescription = value }
+    async getStats() { return new Map() }
+    getTransceivers() { return [] }
+    setState(state: string) {
+      this.connectionState = state
+      this.iceConnectionState = state
+      this.dispatchEvent(new Event('connectionstatechange'))
+    }
+    close() { this.setState('closed') }
+  }
+  vi.stubGlobal('RTCPeerConnection', FakePeer)
+  const track = { id: 'a'.repeat(32), uid: 'alex', role: 'mic' }
+  const other = { id: 'b'.repeat(32), uid: 'bryn', role: 'mic' }
+  let publications = [track]
+  const operations: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body)) as { action: string }
+    operations.push(action)
+    if (action === 'list') return Response.json({ publications })
+    if (action === 'subscribe') return Response.json({
+      tracks: publications.map((publication, mid) => ({ ...publication, mid: String(mid) })),
+      description: { type: 'offer', sdp: 'v=0\r\n' },
+    })
+    return Response.json({})
+  }))
+  const room = { roomId: 'c'.repeat(32), seat: '1', getToken: async () => 'token' } as RoomConnection
+  const relay = { get: async () => [] } as unknown as RelayCredentials
+  const media = new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {})
+  try {
+    media.setRoster(['alex', 'bryn'])
+    media.start()
+    await Promise.resolve()
+    sockets[0].snapshot(publications)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(operations).toEqual(['subscribe', 'answer'])
+    expect(media.sendDelivery('chat', 'hello', ['alex'])).toBe(false)
+    expect(frames).toHaveLength(0)
+    const receiver = connections[0]
+
+    publications = [track, other]
+    sockets[0].snapshot(publications, true)
+    expect(media.sendDelivery('chat', 'hello', ['alex'])).toBe(true)
+    expect(JSON.parse(frames[0])).toEqual({ type: 'chat', payload: 'hello', to: ['alex'] })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(operations).toEqual(['subscribe', 'answer', 'subscribe', 'answer'])
+    expect(connections).toEqual([receiver])
+
+    sockets[0].close()
+    await vi.advanceTimersByTimeAsync(2_001)
+    expect(operations.at(-1)).toBe('list')
+    expect(sockets).toHaveLength(2)
+    sockets[1].snapshot(publications)
+    receiver.setState('disconnected')
+    await vi.advanceTimersByTimeAsync(3_000)
+    receiver.setState('connected')
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(connections).toEqual([receiver])
+    expect(operations).not.toContain('close')
+
+    receiver.setState('disconnected')
+    await vi.advanceTimersByTimeAsync(5_001)
+    expect(connections).toHaveLength(2)
+    expect(operations.slice(-3)).toEqual(['close', 'subscribe', 'answer'])
+  } finally {
+    media.close()
+  }
+})
+
+it('keeps 12 clients below the shared source limit while sockets are unavailable', async () => {
+  vi.useFakeTimers()
+  const window = new EventTarget()
+  setMaxListeners(12, window)
+  vi.stubGlobal('window', window)
+  let sample = 0
+  vi.spyOn(Math, 'random').mockImplementation(() => (sample++ % 97) / 97)
+  const opened: number[] = []
+  class UnavailableSocket {
+    static OPEN = 1
+    static CONNECTING = 0
+    readyState = UnavailableSocket.CONNECTING
+    onclose?: () => void
+    constructor() {
+      opened.push(Date.now())
+      setTimeout(() => this.close(), 0)
+    }
+    close() {
+      this.readyState = 3
+      this.onclose?.()
+    }
+  }
+  vi.stubGlobal('WebSocket', UnavailableSocket)
+  const requests: number[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body)) as { action: string }
+    if (action === 'list') requests.push(Date.now())
+    return Response.json({ publications: [] })
+  }))
+  const relay = { get: async () => [] } as unknown as RelayCredentials
+  const clients = Array.from({ length: 12 }, (_, index) => {
+    const room = { roomId: 'c'.repeat(32), seat: String(index + 1), getToken: async () => 'token' } as RoomConnection
+    return new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {})
+  })
+
+  try {
+    for (const client of clients) client.start()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(requests.length).toBeGreaterThan(12)
+    expect(new Set(opened).size).toBeGreaterThan(5)
+    const traffic = [...opened, ...requests].sort((a, b) => a - b)
+    const busiestMinute = Math.max(...traffic.map(start => traffic.filter(time => time >= start && time < start + 60_000).length))
+    expect(busiestMinute).toBeLessThan(240)
+  } finally {
+    for (const client of clients) client.close()
+  }
+})
+
+it('republishes with a single encoding when the browser rejects simulcast', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', new EventTarget())
+  vi.stubGlobal('WebSocket', class {
+    static OPEN = 1
+    static CONNECTING = 0
+    readyState = 1
+    close() {}
+  })
+  const attempts: Array<RTCRtpEncodingParameters[]> = []
+  class PublishingPeer extends EventTarget {
+    connectionState = 'connected'
+    iceConnectionState = 'connected'
+    iceGatheringState = 'complete'
+    localDescription?: RTCSessionDescriptionInit
+    addTransceiver(track: MediaStreamTrack, options: RTCRtpTransceiverInit) {
+      const encodings = options.sendEncodings!
+      attempts.push(encodings)
+      if (encodings.length > 1) throw new DOMException('Simulcast unsupported', 'NotSupportedError')
+      return { mid: '0', sender: {
+        track, getParameters: () => ({ encodings }), setParameters: async () => {},
+      } }
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\n' } as const }
+    async setLocalDescription(value: RTCSessionDescriptionInit) { this.localDescription = value }
+    async setRemoteDescription() {}
+    async getStats() { return new Map() }
+    getTransceivers() { return [] }
+    close() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', PublishingPeer)
+  const operations: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body)) as { action: string }
+    operations.push(action)
+    if (action === 'list') return Response.json({ publications: [] })
+    if (action === 'publish') return Response.json({ description: { type: 'answer', sdp: 'v=0\r\n' } })
+    return Response.json({})
+  }))
+  const room = { roomId: 'c'.repeat(32), seat: '1', getToken: async () => 'token' } as RoomConnection
+  const relay = { get: async () => [] } as unknown as RelayCredentials
+  const media = new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {})
+  try {
+    media.setTracks({ camera: { readyState: 'live', getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack })
+    media.start()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(attempts.map(layers => layers.length)).toEqual([3, 1])
+    expect(attempts[1][0]).toMatchObject({ maxBitrate: DEFAULT_SETTINGS.cameraBitrate, scaleResolutionDownBy: 1 })
+    expect(operations.filter(action => action === 'publish' || action === 'ready')).toEqual(['publish', 'ready'])
+  } finally {
+    media.close()
+  }
+})

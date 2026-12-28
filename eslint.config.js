@@ -2,7 +2,7 @@ import eslint from '@eslint/js'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'desktop/app/renderer/**', 'desktop/release/**', 'playwright-report/**', 'test-results/**', '**/.wrangler/**'] },
+  { ignores: ['dist/**', 'desktop/app/renderer/**', 'desktop/release/**', 'playwright-report/**', 'test-results/**', '**/.wrangler/**', 'public/mediapipe/**'] },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {

@@ -1,3 +1,5 @@
+import { CAMERA_BACKGROUND_IDS, type CameraBackgroundId } from './media/backgrounds'
+
 export type ScreenResolution = 'auto' | 'native' | '720p' | '1080p' | '1440p' | 'macbook' | '4k'
 export type CameraResolution = '480p' | '720p' | '1080p'
 export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
@@ -17,6 +19,7 @@ export type CallSettings = {
   cameraResolution: CameraResolution
   cameraFps: CameraFps
   cameraBitrate: 1_000_000 | 2_500_000 | 5_000_000 | 10_000_000
+  cameraBackground: CameraBackgroundId
   presentingCameraHeight: PresentingCameraHeight
   videoCodec: VideoCodecPreference
   echoCancellation: boolean
@@ -35,6 +38,7 @@ export const DEFAULT_SETTINGS: CallSettings = {
   cameraResolution: '1080p',
   cameraFps: 30,
   cameraBitrate: 5_000_000,
+  cameraBackground: 'none',
   presentingCameraHeight: 480,
   videoCodec: 'auto',
   echoCancellation: true,
@@ -101,6 +105,7 @@ export function sanitizeSettings(raw: unknown): CallSettings {
     cameraResolution: pick(input.cameraResolution, cameraResolutions, DEFAULT_SETTINGS.cameraResolution),
     cameraFps: pick(input.cameraFps, cameraFrameRates, DEFAULT_SETTINGS.cameraFps),
     cameraBitrate: pick(input.cameraBitrate, cameraBitrates, DEFAULT_SETTINGS.cameraBitrate),
+    cameraBackground: pick(input.cameraBackground, CAMERA_BACKGROUND_IDS, DEFAULT_SETTINGS.cameraBackground),
     presentingCameraHeight: pick(input.presentingCameraHeight, presentingHeights, DEFAULT_SETTINGS.presentingCameraHeight),
     videoCodec: pick(input.videoCodec, videoCodecs, DEFAULT_SETTINGS.videoCodec),
     echoCancellation: bool(input.echoCancellation, DEFAULT_SETTINGS.echoCancellation),

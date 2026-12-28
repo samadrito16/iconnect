@@ -1,3 +1,4 @@
+import type { DeliveryStatus } from './delivery'
 import type { TileColor } from '../media/tileColors'
 
 export const MAX_CHAT_LENGTH = 1000
@@ -32,6 +33,7 @@ export type ChatMessage = ChatWireMessage & {
   local: boolean
   attachment?: ChatAttachment
   preview?: ChatLinkPreview
+  delivery?: DeliveryStatus
 }
 
 export function encodeChatMessage(message: ChatWireMessage): string {

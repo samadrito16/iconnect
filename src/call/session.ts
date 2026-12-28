@@ -1,13 +1,16 @@
 import { PresenterBusy, RoomConnection, RoomFull } from '../firebase/room'
 import { applyScreenContentHint, applyTrackConstraints, captureInput, captureScreen, deviceError, microphoneMatchesSettings, restartMicrophone, stopTracks } from '../media/devices'
+import { CameraBackgroundController, claimCameraController } from '../media/backgroundProcessor'
 import { roomTileColors } from '../media/tileColors'
 import { seats, type Presenter, type Roster } from '../room'
 import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
 import { SfuMedia } from '../webrtc/sfu'
+import type { CameraLayout } from '../webrtc/sfuProtocol'
 import type { ConnectionStats } from '../webrtc/stats'
 import { linkPreviewEndpoint } from '../config'
+import { RoomDelivery } from './delivery'
 import {
   decodeChatMessage, decodeChatPreview, decodeFileChunk, decodeFileControl,
   encodeChatMessage, encodeChatPreview, encodeFileChunk, encodeFileControl,
@@ -36,13 +39,33 @@ export const initialView = (): CallView => ({
   localStats: { video: [] },
 })
 
+const attachmentMemoryLimit = 100 * 1024 * 1024
+const duplicateReceiptWindow = 5 * 60_000
+
 export class CallSession {
   private view = initialView()
   private room?: RoomConnection
   private peers = new Map<string, Peer>()
   private sfu?: SfuMedia
+  private cameraLayout?: CameraLayout
   private sfuRelay?: RelayCredentials
   private messageIds = new Set<string>()
+  private receivedIds = new Map<string, number>()
+  private delivery = new RoomDelivery((id, delivery) => {
+    if (this.closed) return
+    const index = this.view.messages.findIndex(message => message.local && message.id === id)
+    if (index < 0) return
+    const message = this.view.messages[index]
+    const previous = message.delivery
+    if (previous && previous.state === delivery.state && previous.received === delivery.received &&
+        previous.progress === delivery.progress && previous.retryable === delivery.retryable) return
+    const messages = [...this.view.messages]
+    if (message.attachment && !delivery.retryable && (delivery.state === 'failed' || delivery.state === 'partial')) {
+      this.forgetMessage(message)
+      messages[index] = { ...message, text: message.attachment.name, attachment: undefined, delivery }
+    } else messages[index] = { ...message, delivery }
+    this.update({ messages })
+  })
   private incomingFiles = new Map<string, {
     header: FileStartMessage
     chunks: Uint8Array<ArrayBuffer>[]
@@ -58,19 +81,44 @@ export class CallSession {
   private pendingInputs = new Set<'audio' | 'video'>()
   private microphoneTask = Promise.resolve()
   private restartingMicrophone?: MediaStreamTrack
+  private cameraController: CameraBackgroundController
   private online = () => {
     if (this.view.stage === 'Reconnecting' && !this.room) {
       clearTimeout(this.reconnectTimer)
       void this.connect()
     }
     for (const peer of this.peers.values()) peer.retry(false)
-    this.sfu?.retry()
   }
 
   constructor(
     readonly roomId: string, private name: string, private local: MediaStream,
     private change: (view: CallView) => void, private settings: CallSettings = DEFAULT_SETTINGS,
   ) {
+    const claimed = claimCameraController(local)
+    if (claimed) {
+      this.cameraController = claimed
+      this.cameraController.setCallbacks(
+        track => this.onProcessedCameraTrack(track),
+        message => this.update({ notice: message }),
+      )
+      void this.cameraController.updateSettings(settings)
+    } else {
+      this.cameraController = new CameraBackgroundController(
+        settings,
+        track => this.onProcessedCameraTrack(track),
+        message => this.update({ notice: message }),
+      )
+      const initialVideo = local.getVideoTracks().find(track => track.readyState === 'live')
+      if (initialVideo) {
+        if (settings.cameraBackground === 'none') {
+          this.cameraController.adoptRawTrack(initialVideo)
+        } else {
+          void this.cameraController.setSourceTrack(initialVideo).then(track => {
+            if (!this.closed && track && track !== initialVideo) this.onProcessedCameraTrack(track)
+          })
+        }
+      }
+    }
     local.getTracks().forEach(track => { track.onended = () => this.syncMedia() })
     this.updateMicrophone()
     window.addEventListener('online', this.online)
@@ -81,8 +129,11 @@ export class CallSession {
     const previous = this.settings
     this.settings = settings
     if (previous.cameraResolution !== settings.cameraResolution || previous.cameraFps !== settings.cameraFps) {
-      void applyTrackConstraints(this.local, settings, 'camera')
+      const rawCamera = this.cameraController.sourceTrack
+      const target = rawCamera && rawCamera.readyState === 'live' ? new MediaStream([rawCamera]) : this.local
+      void applyTrackConstraints(target, settings, 'camera')
     }
+    void this.cameraController.updateSettings(settings)
     if (previous.echoCancellation !== settings.echoCancellation || previous.noiseSuppression !== settings.noiseSuppression ||
         previous.autoGainControl !== settings.autoGainControl) {
       this.updateMicrophone()
@@ -177,13 +228,16 @@ export class CallSession {
         const relay = new RelayCredentials(room)
         const media = new SfuMedia(room, relay, this.settings, (peers, sfuRetrying, localStats) => {
           if (this.sfu === media && this.room === joiningRoom) this.update({ peers, sfuRetrying, localStats })
-        }, (fromUid, raw) => {
-          if (this.sfu === media && this.room === joiningRoom) this.receiveChat(fromUid, raw)
-        }, (fromUid, data) => {
-          if (this.sfu === media && this.room === joiningRoom) this.receiveMedia(fromUid, data)
+        }, (fromUid, raw, receipt) => {
+          if (this.sfu === media && this.room === joiningRoom) this.receiveChat(fromUid, raw, receipt)
+        }, (fromUid, data, receipt) => {
+          if (this.sfu === media && this.room === joiningRoom) this.receiveMedia(fromUid, data, receipt)
+        }, (fromUid, id) => {
+          if (this.sfu === media && this.room === joiningRoom) this.delivery.acknowledge(id, fromUid)
         })
         this.sfu = media
         this.sfuRelay = relay
+        if (this.cameraLayout) media.setCameraLayout(this.cameraLayout)
         media.setTracks(this.outgoing())
         media.start()
       }
@@ -242,18 +296,38 @@ export class CallSession {
       id: crypto.randomUUID(), text: trimmed, sentAt: Date.now(), senderUid: uid || 'local',
       senderName: this.name, senderColor, local: true,
     }
-    this.appendChat(message)
+    const recipients = this.recipients()
     const payload = encodeChatMessage(message)
-    if (this.sfu) this.sfu.sendChat(payload)
+    const sfu = this.sfu
+    if (sfu && !this.delivery.hasRoom()) {
+      this.update({ notice: 'Too many messages are awaiting delivery. Try again shortly.' })
+      return false
+    }
+    this.appendChat(message)
+    if (sfu) this.delivery.enqueue(message.id, recipients, async targets => sfu.sendDelivery('chat', payload, targets))
     else for (const peer of this.peers.values()) peer.sendChat(payload)
     const firstUrl = firstLinkUrl(trimmed)
     if (firstUrl && linkPreviewEndpoint && this.room?.seat) {
-      void this.fetchAndAttachPreview(message.id, firstUrl, this.room)
+      void this.fetchAndAttachPreview(message.id, firstUrl, this.room, recipients)
     }
     return true
   }
 
-  private async fetchAndAttachPreview(messageId: string, url: string, room: RoomConnection) {
+  setCameraLayout(layout: CameraLayout) {
+    this.cameraLayout = layout
+    this.sfu?.setCameraLayout(layout)
+  }
+
+  retryDelivery(id: string) { this.delivery.retry(id) }
+
+  private recipients() {
+    return seats.flatMap(seat => {
+      const uid = this.view.roster[seat]?.uid
+      return uid && uid !== this.view.uid ? [uid] : []
+    })
+  }
+
+  private async fetchAndAttachPreview(messageId: string, url: string, room: RoomConnection, recipients: string[]) {
     if (this.closed || this.room !== room || !room.seat || !linkPreviewEndpoint) return
     try {
       const token = await room.getToken()
@@ -273,7 +347,7 @@ export class CallSession {
       if (!preview) return
       this.applyPreview(messageId, true, undefined, preview)
       const encoded = encodeChatPreview({ kind: 'preview', id: messageId, preview })
-      if (this.sfu) this.sfu.sendChat(encoded)
+      if (this.sfu) this.sfu.sendDelivery('chat', encoded, recipients)
       else for (const peer of this.peers.values()) peer.sendChat(encoded)
     } catch {
       // Link previews are best-effort; plain clickable links remain visible.
@@ -290,7 +364,7 @@ export class CallSession {
     if (changed) this.update({ messages: next })
   }
 
-  private receiveChat(fromUid: string, raw: string) {
+  private receiveChat(fromUid: string, raw: string, receipt = false) {
     const previewUpdate = decodeChatPreview(raw)
     if (previewUpdate) {
       this.applyPreview(previewUpdate.id, false, fromUid, previewUpdate.preview)
@@ -298,14 +372,19 @@ export class CallSession {
     }
     const message = decodeChatMessage(raw)
     if (!message) return
-    const { roster, uid } = this.view
-    const member = Object.values(roster).find(member => member?.uid === fromUid)
-    this.appendChat({ ...message, senderUid: fromUid, senderName: member?.name ?? 'Participant',
-      senderColor: roomTileColors(roster, uid)[fromUid], local: false })
+    const duplicate = receipt && this.rememberReceipt(`${fromUid}:${message.id}`)
+    if (!duplicate) {
+      const { roster, uid } = this.view
+      const member = Object.values(roster).find(member => member?.uid === fromUid)
+      this.appendChat({ ...message, senderUid: fromUid, senderName: member?.name ?? 'Participant',
+        senderColor: roomTileColors(roster, uid)[fromUid], local: false })
+    }
+    if (receipt) this.sfu?.sendDelivery('receipt', message.id, [fromUid])
   }
 
   async sendFiles(files: File[]) {
     if (this.closed || !files.length) return
+    const recipients = this.recipients()
     const batch = files.slice(0, MAX_FILES_PER_DROP)
     if (files.length > MAX_FILES_PER_DROP) {
       this.update({ notice: `Sharing the first ${MAX_FILES_PER_DROP} files.` })
@@ -320,55 +399,88 @@ export class CallSession {
         this.update({ notice: `“${file.name}” exceeds the 10 MB limit.` })
         continue
       }
+      const sfu = this.sfu
+      if (sfu && !this.delivery.hasRoom(file.size)) {
+        this.update({ notice: 'The file queue is full. Try again after a transfer finishes or expires.' })
+        break
+      }
       const id = crypto.randomUUID()
       const sentAt = Date.now()
       const mime = file.type || 'application/octet-stream'
       const url = URL.createObjectURL(file)
-      this.messageUrls.set(`${uid || 'local'}:${id}`, url)
-      this.appendChat({
+      this.messageUrls.set(`local:${id}`, url)
+      const message: ChatMessage = {
         id, text: '', sentAt, senderUid: uid || 'local', senderName: this.name, senderColor, local: true,
         attachment: { id, name: file.name, mime, size: file.size, url },
-      })
-      const buffer = new Uint8Array(await file.arrayBuffer())
-      if (this.closed) return
-      const startFrame = encodeFileControl({ kind: 'file-start', id, name: file.name, mime, size: file.size, sentAt })
-      const endFrame = encodeFileControl({ kind: 'file-end', id })
-      if (this.sfu) {
-        const sfu = this.sfu
-        if (await sfu.sendMedia(startFrame)) {
-          let ok = true
-          for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
-            if (this.closed) return
-            const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
-            if (!await sfu.sendMedia(chunk)) { ok = false; break }
-          }
-          if (ok) await sfu.sendMedia(endFrame)
-        }
+      }
+      this.appendChat(message)
+      const start = encodeFileControl({ kind: 'file-start', id, name: file.name, mime, size: file.size, sentAt })
+      const end = encodeFileControl({ kind: 'file-end', id })
+      if (sfu) {
+        this.delivery.enqueue(id, recipients, (targets, progress, signal) =>
+          this.sendAttachment(sfu, file, id, start, end, targets, progress, signal), file.size)
       } else {
-        const peers = [...this.peers.values()]
-        await Promise.all(peers.map(async peer => {
-          if (!await peer.sendMedia(startFrame)) return
+        const buffer = new Uint8Array(await file.arrayBuffer())
+        if (this.closed) return
+        await Promise.all([...this.peers.values()].map(async peer => {
+          if (!await peer.sendMedia(start)) return
           for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
-            if (this.closed) return
-            const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
-            if (!await peer.sendMedia(chunk)) return
+            if (this.closed || !await peer.sendMedia(encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES)))) return
           }
-          await peer.sendMedia(endFrame)
+          await peer.sendMedia(end)
         }))
       }
     }
   }
 
-  private receiveMedia(fromUid: string, data: string | ArrayBuffer) {
+  private async sendAttachment(
+    sfu: SfuMedia, file: File, id: string, start: string, end: string, targets: readonly string[],
+    progress: (fraction: number) => void, signal: AbortSignal,
+  ) {
+    if (!await sfu.sendMedia(start, targets, signal)) return false
+    for (let offset = 0; offset < file.size; offset += FILE_CHUNK_BYTES) {
+      // Give the RTP streams first use of a constrained uplink.
+      while (!signal.aborted && (this.view.localStats.availableMbps ?? Infinity) < 0.5) {
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      if (signal.aborted) return false
+      const data = new Uint8Array(await file.slice(offset, offset + FILE_CHUNK_BYTES).arrayBuffer())
+      if (!await sfu.sendMedia(encodeFileChunk(id, data), targets, signal)) return false
+      progress(Math.floor(100 * (offset + data.byteLength) / file.size))
+      const { availableMbps } = this.view.localStats
+      const estimatedDelay = availableMbps === undefined ? 0 : Math.ceil(data.byteLength * 8 / (250 * availableMbps))
+      const delay = Math.min(750, Math.max(estimatedDelay, this.view.presenter ? 100 : 50))
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+    const sent = await sfu.sendMedia(end, targets, signal)
+    if (sent) progress(100)
+    return sent
+  }
+
+  private rememberReceipt(key: string) {
+    const now = Date.now()
+    for (const [id, expires] of this.receivedIds) {
+      if (expires > now && this.receivedIds.size < 16_384) break
+      this.receivedIds.delete(id)
+    }
+    if (this.receivedIds.has(key)) return true
+    this.receivedIds.set(key, now + duplicateReceiptWindow)
+    return false
+  }
+
+  private receiveMedia(fromUid: string, data: string | ArrayBuffer, receipt = false) {
     if (this.closed) return
     if (typeof data === 'string') {
       const control = decodeFileControl(data)
       if (!control) return
       const key = `${fromUid}:${control.id}`
       if (control.kind === 'file-start') {
-        if (control.size > 30 * 1024 * 1024) return
+        if (this.receivedIds.has(key) || this.messageIds.has(key)) return
         const existing = this.incomingFiles.get(key)
-        if (existing) clearTimeout(existing.timer)
+        if (existing) {
+          clearTimeout(existing.timer)
+          this.incomingFiles.delete(key)
+        }
         while (this.incomingFiles.size >= 6 ||
             [...this.incomingFiles.values()].reduce((sum, entry) => sum + entry.header.size, 0) + control.size > 30 * 1024 * 1024) {
           const oldest = this.incomingFiles.entries().next().value
@@ -376,14 +488,19 @@ export class CallSession {
           clearTimeout(oldest[1].timer)
           this.incomingFiles.delete(oldest[0])
         }
-        const timer = setTimeout(() => this.incomingFiles.delete(key), 60_000)
+        const timer = setTimeout(() => this.incomingFiles.delete(key), 120_000)
         this.incomingFiles.set(key, { header: control, chunks: [], receivedBytes: 0, timer })
         return
       }
       const entry = this.incomingFiles.get(key)
       this.incomingFiles.delete(key)
       clearTimeout(entry?.timer)
-      if (!entry) return
+      if (this.receivedIds.has(key) || this.messageIds.has(key)) {
+        if (receipt) this.sfu?.sendDelivery('receipt', control.id, [fromUid])
+        return
+      }
+      if (!entry || entry.receivedBytes !== entry.header.size) return
+      if (receipt) this.rememberReceipt(key)
       const blob = new Blob(entry.chunks, { type: entry.header.mime })
       const url = URL.createObjectURL(blob)
       this.messageUrls.set(key, url)
@@ -395,15 +512,30 @@ export class CallSession {
         senderColor: roomTileColors(roster, uid)[fromUid], local: false,
         attachment: { id: entry.header.id, name: entry.header.name, mime: entry.header.mime, size: entry.header.size, url },
       })
+      if (receipt) this.sfu?.sendDelivery('receipt', control.id, [fromUid])
       return
     }
     const chunk = decodeFileChunk(data)
     if (!chunk) return
     const entry = this.incomingFiles.get(`${fromUid}:${chunk.id}`)
-    const nextBytes = entry ? entry.receivedBytes + chunk.data.byteLength : 0
-    if (!entry || nextBytes > entry.header.size || nextBytes > MAX_FILE_BYTES) return
-    entry.receivedBytes = nextBytes
+    if (!entry) return
+    if (chunk.data.byteLength !== Math.min(FILE_CHUNK_BYTES, entry.header.size - entry.receivedBytes) || !chunk.data.byteLength) {
+      clearTimeout(entry.timer)
+      this.incomingFiles.delete(`${fromUid}:${chunk.id}`)
+      return
+    }
+    clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => this.incomingFiles.delete(`${fromUid}:${chunk.id}`), 120_000)
+    entry.receivedBytes += chunk.data.byteLength
     entry.chunks.push(new Uint8Array(chunk.data))
+  }
+
+  private forgetMessage(message: ChatMessage) {
+    const key = `${message.local ? 'local' : message.senderUid}:${message.id}`
+    const url = this.messageUrls.get(key)
+    if (url) URL.revokeObjectURL(url)
+    this.messageUrls.delete(key)
+    if (message.local) this.delivery.remove(message.id)
   }
 
   private appendChat(message: ChatMessage) {
@@ -411,18 +543,16 @@ export class CallSession {
     if (this.messageIds.has(key)) return
     this.messageIds.add(key)
     if (this.messageIds.size > MAX_CHAT_MESSAGES) this.messageIds.delete(this.messageIds.values().next().value!)
-    const messages = [...this.view.messages, message].slice(-MAX_CHAT_MESSAGES)
-    const retained = new Set(messages.map(item => `${item.local ? 'local' : item.senderUid}:${item.id}`))
-    for (const old of this.view.messages) {
-      const oldKey = `${old.local ? 'local' : old.senderUid}:${old.id}`
-      if (!retained.has(oldKey) && old.attachment?.url) {
-        const url = this.messageUrls.get(oldKey)
-        if (url) {
-          URL.revokeObjectURL(url)
-          this.messageUrls.delete(oldKey)
-        }
-      }
+    const messages = [...this.view.messages, message]
+    let bytes = messages.reduce((sum, item) => sum + (item.attachment?.size ?? 0), 0)
+    for (let i = 0; i < messages.length && bytes > attachmentMemoryLimit; i++) {
+      const old = messages[i]
+      if (!old.attachment) continue
+      bytes -= old.attachment.size
+      this.forgetMessage(old)
+      messages[i] = { ...old, text: `${old.attachment.name} is no longer available.`, attachment: undefined, delivery: undefined }
     }
+    while (messages.length > MAX_CHAT_MESSAGES) this.forgetMessage(messages.shift()!)
     this.update({
       messages,
       receivedChatCount: this.view.receivedChatCount + Number(!message.local),
@@ -441,9 +571,23 @@ export class CallSession {
           stopTracks(input)
           return
         }
-        for (const track of input.getTracks()) {
-          this.local.addTrack(track)
-          track.onended = () => this.syncMedia()
+        if (kind === 'video') {
+          const rawTrack = input.getVideoTracks()[0]
+          const activeTrack = rawTrack ? await this.cameraController.setSourceTrack(rawTrack) : undefined
+          if (this.closed) {
+            this.cameraController.dispose(true)
+            stopTracks(input)
+            return
+          }
+          if (activeTrack) {
+            activeTrack.onended = () => this.syncMedia()
+            this.local.addTrack(activeTrack)
+          }
+        } else {
+          for (const track of input.getTracks()) {
+            this.local.addTrack(track)
+            track.onended = () => this.syncMedia()
+          }
         }
         this.update({ notice: undefined })
       } catch (error) {
@@ -457,7 +601,23 @@ export class CallSession {
     }
     const enabled = !tracks.some(track => track.enabled)
     tracks.forEach(track => { track.enabled = enabled })
+    if (kind === 'video') this.cameraController.setPaused(!enabled)
     this.syncMedia()
+  }
+
+  private onProcessedCameraTrack(nextTrack: MediaStreamTrack | undefined) {
+    if (this.closed) return
+    const rawSource = this.cameraController.sourceTrack
+    for (const track of this.local.getVideoTracks()) {
+      this.local.removeTrack(track)
+      if (track !== rawSource && track !== nextTrack) track.stop()
+    }
+    if (nextTrack && nextTrack.readyState === 'live') {
+      nextTrack.onended = () => this.syncMedia()
+      this.local.addTrack(nextTrack)
+    }
+    this.syncMedia()
+    this.change(this.view)
   }
 
   async share() {
@@ -514,6 +674,8 @@ export class CallSession {
     if (this.closed) return
     this.closed = true
     this.messageIds.clear()
+    this.receivedIds.clear()
+    this.delivery.clear()
     for (const entry of this.incomingFiles.values()) clearTimeout(entry.timer)
     this.incomingFiles.clear()
     for (const url of this.messageUrls.values()) URL.revokeObjectURL(url)
@@ -522,6 +684,7 @@ export class CallSession {
     window.removeEventListener('online', this.online)
     clearTimeout(this.reconnectTimer)
     this.clearPeers()
+    this.cameraController.dispose(true)
     stopTracks(this.pendingScreen)
     stopTracks(this.view.screen)
     stopTracks(this.local)
@@ -529,7 +692,8 @@ export class CallSession {
   }
 
   private setRoster(roster: Roster, room: RoomConnection) {
-    const ids = new Set(seats.map(seat => roster[seat]?.uid).filter(Boolean))
+    const ids = new Set(seats.flatMap(seat => roster[seat] ? [roster[seat]!.uid] : []))
+    this.delivery.setMembers(ids)
     for (const [key, entry] of this.incomingFiles) {
       const senderUid = key.slice(0, key.indexOf(':'))
       if (!ids.has(senderUid)) {
@@ -636,6 +800,7 @@ export class CallSession {
     if (this.closed || this.room !== room) return
     this.room = undefined
     this.clearPeers()
+    this.cameraController.dispose(true)
     stopTracks(this.pendingScreen)
     room.close()
     const { screen, messages, receivedChatCount } = this.view
@@ -651,6 +816,7 @@ export class CallSession {
   }
 
   private clearPeers() {
+    this.delivery.clear()
     this.sfu?.close()
     this.sfu = undefined
     this.sfuRelay?.close()

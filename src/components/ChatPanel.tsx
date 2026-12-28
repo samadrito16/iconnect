@@ -11,9 +11,9 @@ function messageKey(message: ChatMessage) {
   return `${message.local ? 'local' : message.senderUid}:${message.id}`
 }
 
-export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
+export function ChatPanel({ id, messages, localColor, onSend, onRetry, onClose }: {
   id: string; messages: ChatMessage[]; localColor?: TileColor
-  onSend: (text: string) => boolean; onClose: () => void
+  onSend: (text: string) => boolean; onRetry: (id: string) => void; onClose: () => void
 }) {
   const titleId = useId()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -153,7 +153,7 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
           {messages.length === 0 && <p className="chat-empty">No messages yet.</p>}
           {messages.map(message => <ChatBubble key={messageKey(message)}
             message={message} color={message.senderColor ?? (message.local ? localColor : undefined) ?? 'sky'}
-            onPreviewImage={openPreview} />)}
+            onPreviewImage={openPreview} onRetry={onRetry} />)}
         </div>
         {newMessages && <button type="button" className="button primary chat-new" onClick={scrollToLatest}>
           <ArrowDown size={15} aria-hidden="true" /> New messages
@@ -198,10 +198,10 @@ export function ChatPanel({ id, messages, localColor, onSend, onClose }: {
   </>
 }
 
-const ChatBubble = memo(function ChatBubble({ message, color, onPreviewImage }: {
-  message: ChatMessage; color: TileColor; onPreviewImage: (attachment: ChatAttachment, trigger: HTMLButtonElement) => void
+const ChatBubble = memo(function ChatBubble({ message, color, onPreviewImage, onRetry }: {
+  message: ChatMessage; color: TileColor; onRetry: (id: string) => void; onPreviewImage: (attachment: ChatAttachment, trigger: HTMLButtonElement) => void
 }) {
-  const { attachment, preview } = message
+  const { attachment, preview, delivery } = message
   const kind = attachment ? mediaKindForMime(attachment.mime, attachment.name) : undefined
 
   return <div className={`chat-row ${message.local ? 'chat-row-local' : 'chat-row-remote'}`}>
@@ -231,6 +231,19 @@ const ChatBubble = memo(function ChatBubble({ message, color, onPreviewImage }: 
         <time className="chat-time" dateTime={new Date(message.sentAt).toISOString()}>{formatChatTime(message.sentAt)}</time>
       </p> : <div className="chat-attachment-time">
         <time className="chat-time" dateTime={new Date(message.sentAt).toISOString()}>{formatChatTime(message.sentAt)}</time>
+      </div>}
+      {delivery && <div className="chat-delivery">
+        {delivery.state === 'sending' && delivery.progress !== undefined &&
+          <progress value={delivery.progress} max={100} aria-label="File upload progress" />}
+        <span aria-live="polite">{delivery.state === 'sending' ? 'Sending' :
+          delivery.state === 'delivered' ? 'Delivered' :
+          delivery.state === 'partial' ? 'Partially delivered' :
+          delivery.total === 0 ? 'No recipients' : 'Delivery failed'}
+          {delivery.total > 0 && ` · ${delivery.received}/${delivery.total}`}
+        </span>
+        {delivery.retryable && <button type="button" className="button secondary" onClick={() => onRetry(message.id)}>
+          Retry
+        </button>}
       </div>}
       {preview && <a className="chat-link-preview" href={preview.url} target="_blank" rel="noopener noreferrer">
         <div className="chat-link-preview-body">

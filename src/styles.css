@@ -587,7 +587,7 @@ body:has(.in-call) { min-height: 0; }
 .stats-metrics { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .stats-metrics div { display: flex; flex-wrap: wrap; column-gap: 4px; min-width: 0; }
 .call-stage { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.call-grid { min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; align-content: center; gap: 8px; overflow-y: auto; }
+.call-grid { min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; align-content: safe center; gap: 8px; overflow-y: auto; }
 .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid:not(.split-camera-grid),
 .camera-group-grid {
   display: grid;
@@ -1146,6 +1146,7 @@ body:has(.in-call) { min-height: 0; }
     overflow-x: auto;
   }
   .group-call .presenting .call-grid { grid-auto-columns: minmax(0, 1fr); }
+  .many-call .presenting .call-grid { grid-auto-columns: clamp(96px, 26vw, 136px); }
   .group-call .presenting .call-grid .tile-frame { aspect-ratio: 16 / 9; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
@@ -1285,8 +1286,73 @@ body:has(.in-call) { min-height: 0; }
 .setting-toggle .switch-track { flex: none; inline-size: 34px; block-size: 20px; }
 .setting-toggle[aria-checked="true"] .switch-track { background: var(--selection-bg); }
 .setting-toggle .switch-track::before { inline-size: 12px; block-size: 12px; }
+.bg-picker { display: grid; gap: 8px; padding-top: 2px; }
+.bg-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 550; }
+.bg-picker-current { font-size: 12px; font-weight: 500; color: var(--muted); }
+.bg-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 238px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.bg-option {
+  display: grid;
+  gap: 4px;
+  padding: 4px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+.bg-option:hover { border-color: color-mix(in srgb, var(--selection-bg) 55%, var(--line)); }
+.bg-option:active { transform: scale(0.98); }
+.bg-option[aria-checked="true"] {
+  border-color: var(--selection-bg);
+  background: color-mix(in srgb, var(--selection-bg) 10%, var(--surface));
+  box-shadow: 0 0 0 1px var(--selection-bg);
+}
+.bg-option:focus-visible { outline: 2px solid var(--selection-bg); outline-offset: 1px; }
+.bg-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, .08);
+}
+.bg-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bg-thumb-none { display: grid; place-items: center; color: var(--muted); }
+.bg-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--selection-bg);
+  color: white;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .28);
+}
+.bg-option-label {
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline: 2px;
+}
 
 @media (max-width: 650px) {
+  .bg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .setting-row { flex-direction: column; align-items: stretch; gap: 6px; }
   .app-backdrop { padding: 10px; background-attachment: scroll; }
   .app-window { border-radius: 20px; margin: 0 auto; }
@@ -1447,6 +1513,23 @@ body:has(.in-call) { min-height: 0; }
   text-decoration: none;
 }
 .chat-file-download:hover { background: rgba(15, 23, 42, 0.08); }
+.chat-delivery {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chat-delivery progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+.chat-delivery button {
+  padding: 2px 8px;
+  font-size: inherit;
+}
 .chat-attachment-time {
   display: flex;
   justify-content: flex-end;

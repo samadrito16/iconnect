@@ -1,6 +1,7 @@
+import { cameraRids } from './sfuProtocol'
 import {
   DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
-  type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
+  type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
 export const PRESENTING_CAMERA_BITRATE = 1_000_000
@@ -128,7 +129,7 @@ export function nextScreenStall(
 
 export function presentingCameraScale(
   track?: MediaStreamTrack | null,
-  targetHeight: PresentingCameraHeight = PRESENTING_CAMERA_HEIGHT,
+  targetHeight: number | 'full' = PRESENTING_CAMERA_HEIGHT,
 ) {
   if (targetHeight === 'full') return 1
   const settings = track?.getSettings?.()
@@ -164,20 +165,37 @@ export function videoBitrates(settings: CallSettings, viewerCount: number, prese
   }
 }
 
-export function sfuCameraBudget(
-  settings: CallSettings,
-  remoteCount: number,
-  presenting: boolean,
-  track?: MediaStreamTrack | null,
-) {
-  const configuredBitrate = cameraBitrateCap(settings, presenting)
-  const cap = remoteCount >= 8 ? 700_000 : remoteCount >= 4 ? 1_500_000 : configuredBitrate
-  const maxBitrate = Math.min(configuredBitrate, cap)
-  const targetHeight = presenting && settings.presentingCameraHeight !== 'full'
-    ? settings.presentingCameraHeight
-    : remoteCount >= 8 ? 480 : remoteCount >= 4 ? 720 : undefined
-  const scale = targetHeight ? presentingCameraScale(track, targetHeight) : 1
-  return { maxBitrate, scale }
+export function cameraEncodings(
+  settings: CallSettings, presenting: boolean, track: MediaStreamTrack | null, simulcast: boolean,
+): RTCRtpEncodingParameters[] {
+  const budget = cameraBitrateCap(settings, presenting)
+  const height = Math.min(Number.parseInt(settings.cameraResolution, 10),
+    presenting && settings.presentingCameraHeight !== 'full' ? settings.presentingCameraHeight : Infinity)
+  const heights = [height, Math.min(720, Math.floor(height * 2 / 3)), Math.min(360, Math.max(240, Math.floor(height / 3)))]
+  const medium = Math.min(1_500_000, Math.round(budget * 0.23))
+  const low = Math.min(450_000, Math.round(budget * 0.09))
+  const rates = simulcast ? [budget - medium - low, medium, low] : [budget]
+  return rates.map((maxBitrate, index) => ({
+    ...(simulcast ? { rid: cameraRids[index] } : {}),
+    maxBitrate,
+    scaleResolutionDownBy: presentingCameraScale(track, heights[index]),
+    maxFramerate: index === 0 ? settings.cameraFps : index === 1 ? Math.min(settings.cameraFps, 30) : Math.min(settings.cameraFps, 24),
+  }))
+}
+
+export async function tuneSfuCamera(sender: RTCRtpSender, settings: CallSettings, presenting: boolean) {
+  const parameters = sender.getParameters()
+  if (!parameters.encodings?.length) return
+  const layers = cameraEncodings(settings, presenting, sender.track, parameters.encodings.some(encoding => encoding.rid))
+  for (const encoding of parameters.encodings) {
+    const layer = layers.find(candidate => candidate.rid === encoding.rid) ?? layers[0]
+    encoding.maxBitrate = layer.maxBitrate
+    encoding.scaleResolutionDownBy = layer.scaleResolutionDownBy
+    encoding.maxFramerate = layer.maxFramerate
+    encoding.priority = 'low'
+  }
+  parameters.degradationPreference = 'balanced'
+  await sender.setParameters(parameters)
 }
 
 export async function tuneSender(

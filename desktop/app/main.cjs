@@ -48,20 +48,25 @@ async function serveLocal(request) {
     '/picker.js': join(__dirname, 'picker.js'),
   }
   const file = Object.hasOwn(paths, url.pathname) ? paths[url.pathname] :
-    /^\/assets\/[\w.-]+\.(?:js|css|svg|png|woff2)$/.test(url.pathname) ? join(renderer, url.pathname.slice(1)) : undefined
+    /^\/assets\/[\w.-]+\.(?:js|css|svg|png|jpg|webp|woff2)$/.test(url.pathname) ||
+    /^\/mediapipe\/[\w.-]+\.(?:js|wasm|tflite)$/.test(url.pathname)
+      ? join(renderer, url.pathname.slice(1)) : undefined
   if (!file) return new Response(null, { status: 404 })
 
   const response = await net.fetch(pathToFileURL(file).href).catch(() => null)
   if (!response) return new Response(null, { status: 404 })
   const headers = new Headers(response.headers)
+  if (url.pathname.endsWith('.wasm')) headers.set('Content-Type', 'application/wasm')
+  else if (url.pathname.endsWith('.js')) headers.set('Content-Type', 'text/javascript; charset=utf-8')
+  else if (url.pathname.endsWith('.tflite')) headers.set('Content-Type', 'application/octet-stream')
   headers.set('Content-Security-Policy', [
     "default-src 'none'",
-    "script-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    "img-src 'self' blob: data:",
     "font-src 'self'",
     "media-src 'self' blob:",
-    `connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app ${turnOrigin} ${turnWsOrigin}`,
+    `connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app ${turnOrigin} ${turnWsOrigin}`,
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'none'",
