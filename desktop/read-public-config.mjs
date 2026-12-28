@@ -22,9 +22,14 @@ const fields = {
 }
 const firebase = {}
 for (const [field, name] of Object.entries(fields)) {
-  const match = source.match(new RegExp('(?:^|[,\\x7b])' + name + ':("(?:[^"\\\\]|\\\\.)*")'))
-  if (!match) throw new Error('Public Firebase field unavailable: ' + field)
-  firebase[field] = JSON.parse(match[1])
+  const envValue = process.env[name]
+  if (envValue) {
+    firebase[field] = envValue
+  } else {
+    const match = source.match(new RegExp('(?:^|[,\\x7b])' + name + ':("(?:[^"\\\\]|\\\\.)*")'))
+    if (!match) throw new Error('Public Firebase field unavailable: ' + field)
+    firebase[field] = JSON.parse(match[1])
+  }
 }
 if (!/^AIza[\w-]{30,}$/.test(firebase.apiKey) ||
     !/^[a-z0-9-]+\.firebaseapp\.com$/.test(firebase.authDomain) ||

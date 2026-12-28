@@ -164,6 +164,22 @@ export function videoBitrates(settings: CallSettings, viewerCount: number, prese
   }
 }
 
+export function sfuCameraBudget(
+  settings: CallSettings,
+  remoteCount: number,
+  presenting: boolean,
+  track?: MediaStreamTrack | null,
+) {
+  const configuredBitrate = cameraBitrateCap(settings, presenting)
+  const cap = remoteCount >= 8 ? 700_000 : remoteCount >= 4 ? 1_500_000 : configuredBitrate
+  const maxBitrate = Math.min(configuredBitrate, cap)
+  const targetHeight = presenting && settings.presentingCameraHeight !== 'full'
+    ? settings.presentingCameraHeight
+    : remoteCount >= 8 ? 480 : remoteCount >= 4 ? 720 : undefined
+  const scale = targetHeight ? presentingCameraScale(track, targetHeight) : 1
+  return { maxBitrate, scale }
+}
+
 export async function tuneSender(
   sender: RTCRtpSender,
   role: 'camera' | 'screen' | 'mic',
@@ -171,6 +187,7 @@ export async function tuneSender(
   settings: CallSettings = DEFAULT_SETTINGS,
   screenFps: number = screenTargetFps(settings),
   videoBitrate?: number,
+  videoScale?: number,
 ) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
@@ -182,16 +199,16 @@ export async function tuneSender(
   }
   const throttledCamera = role === 'camera' && presenting && settings.presentingCameraHeight !== 'full'
   const maxBitrate = videoBitrate ?? (role === 'screen' ? settings.screenBitrate : cameraBitrateCap(settings, presenting))
-  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution, settings.screenPriority) : 1
+  const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution, settings.screenPriority) : (videoScale ?? 1)
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = maxBitrate
     encoding.priority = role === 'screen' ? 'high' : 'low'
     if (role === 'screen') {
       encoding.maxFramerate = screenFps
       if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
-    } else if (throttledCamera) {
+    } else if (throttledCamera || (videoScale !== undefined && videoScale > 1)) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
-      encoding.scaleResolutionDownBy = presentingCameraScale(sender.track, settings.presentingCameraHeight)
+      encoding.scaleResolutionDownBy = videoScale ?? presentingCameraScale(sender.track, settings.presentingCameraHeight)
     } else {
       delete encoding.maxFramerate
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1

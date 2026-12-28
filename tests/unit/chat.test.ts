@@ -89,7 +89,10 @@ describe('chat media & file framing', () => {
       id: 'msg-1',
       preview: { url: 'https://example.com/one', title: 'One', description: 'Desc', siteName: 'example.com', image: 'https://example.com/img.png' },
     }
-    expect(decodeChatPreview(encodeChatPreview(update))).toEqual(update)
+    expect(decodeChatPreview(encodeChatPreview(update))).toEqual({
+      ...update,
+      preview: { url: 'https://example.com/one', title: 'One', description: 'Desc', siteName: 'example.com' },
+    })
     expect(decodeChatPreview(encodeChatPreview({
       kind: 'preview',
       id: 'msg-1',

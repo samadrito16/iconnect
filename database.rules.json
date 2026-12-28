@@ -5,75 +5,9 @@
     "rooms": {
       "$room": {
         "seats": {
-          "1": {
-            ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid)) || (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid) && newData.parent().child('2').child('uid').val() !== auth.uid && newData.parent().child('3').child('uid').val() !== auth.uid && newData.parent().child('4').child('uid').val() !== auth.uid))",
-            ".validate": "newData.hasChildren(['uid', 'name', 'camera', 'mic']) && ((newData.child('mediaTransport').val() === 'sfu' && (!newData.parent().child('2').exists() || newData.parent().child('2').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('3').exists() || newData.parent().child('3').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('4').exists() || newData.parent().child('4').child('mediaTransport').val() === 'sfu')) || (data.exists() && !data.child('mediaTransport').exists() && !newData.child('mediaTransport').exists()))",
-            "uid": {
-              ".validate": "newData.isString() && newData.val() === auth.uid"
-            },
-            "name": {
-              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
-            },
-            "camera": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mic": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mediaTransport": {
-              ".validate": "newData.val() === 'sfu'"
-            },
-            "$other": {
-              ".validate": false
-            }
-          },
-          "2": {
-            ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid)) || (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid) && newData.parent().child('1').child('uid').val() !== auth.uid && newData.parent().child('3').child('uid').val() !== auth.uid && newData.parent().child('4').child('uid').val() !== auth.uid))",
-            ".validate": "newData.hasChildren(['uid', 'name', 'camera', 'mic']) && ((newData.child('mediaTransport').val() === 'sfu' && (!newData.parent().child('1').exists() || newData.parent().child('1').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('3').exists() || newData.parent().child('3').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('4').exists() || newData.parent().child('4').child('mediaTransport').val() === 'sfu')) || (data.exists() && !data.child('mediaTransport').exists() && !newData.child('mediaTransport').exists()))",
-            "uid": {
-              ".validate": "newData.isString() && newData.val() === auth.uid"
-            },
-            "name": {
-              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
-            },
-            "camera": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mic": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mediaTransport": {
-              ".validate": "newData.val() === 'sfu'"
-            },
-            "$other": {
-              ".validate": false
-            }
-          },
-          "3": {
-            ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid)) || (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid) && newData.parent().child('1').child('uid').val() !== auth.uid && newData.parent().child('2').child('uid').val() !== auth.uid && newData.parent().child('4').child('uid').val() !== auth.uid))",
-            ".validate": "newData.hasChildren(['uid', 'name', 'camera', 'mic']) && ((newData.child('mediaTransport').val() === 'sfu' && (!newData.parent().child('1').exists() || newData.parent().child('1').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('2').exists() || newData.parent().child('2').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('4').exists() || newData.parent().child('4').child('mediaTransport').val() === 'sfu')) || (data.exists() && !data.child('mediaTransport').exists() && !newData.child('mediaTransport').exists()))",
-            "uid": {
-              ".validate": "newData.isString() && newData.val() === auth.uid"
-            },
-            "name": {
-              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
-            },
-            "camera": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mic": {
-              ".validate": "newData.isBoolean()"
-            },
-            "mediaTransport": {
-              ".validate": "newData.val() === 'sfu'"
-            },
-            "$other": {
-              ".validate": false
-            }
-          },
-          "4": {
-            ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid)) || (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid) && newData.parent().child('1').child('uid').val() !== auth.uid && newData.parent().child('2').child('uid').val() !== auth.uid && newData.parent().child('3').child('uid').val() !== auth.uid))",
-            ".validate": "newData.hasChildren(['uid', 'name', 'camera', 'mic']) && ((newData.child('mediaTransport').val() === 'sfu' && (!newData.parent().child('1').exists() || newData.parent().child('1').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('2').exists() || newData.parent().child('2').child('mediaTransport').val() === 'sfu') && (!newData.parent().child('3').exists() || newData.parent().child('3').child('mediaTransport').val() === 'sfu')) || (data.exists() && !data.child('mediaTransport').exists() && !newData.child('mediaTransport').exists()))",
+          "$seat": {
+            ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && $seat.matches(/^([1-9]|1[0-2])$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid)) || (newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid) && ($seat === '1' || newData.parent().child('1').child('uid').val() !== auth.uid) && ($seat === '2' || newData.parent().child('2').child('uid').val() !== auth.uid) && ($seat === '3' || newData.parent().child('3').child('uid').val() !== auth.uid) && ($seat === '4' || newData.parent().child('4').child('uid').val() !== auth.uid) && ($seat === '5' || newData.parent().child('5').child('uid').val() !== auth.uid) && ($seat === '6' || newData.parent().child('6').child('uid').val() !== auth.uid) && ($seat === '7' || newData.parent().child('7').child('uid').val() !== auth.uid) && ($seat === '8' || newData.parent().child('8').child('uid').val() !== auth.uid) && ($seat === '9' || newData.parent().child('9').child('uid').val() !== auth.uid) && ($seat === '10' || newData.parent().child('10').child('uid').val() !== auth.uid) && ($seat === '11' || newData.parent().child('11').child('uid').val() !== auth.uid) && ($seat === '12' || newData.parent().child('12').child('uid').val() !== auth.uid)))",
+            ".validate": "newData.hasChildren(['uid', 'name', 'camera', 'mic']) && ((newData.child('mediaTransport').val() === 'sfu' && ($seat === '1' || !newData.parent().child('1').exists() || newData.parent().child('1').child('mediaTransport').val() === 'sfu') && ($seat === '2' || !newData.parent().child('2').exists() || newData.parent().child('2').child('mediaTransport').val() === 'sfu') && ($seat === '3' || !newData.parent().child('3').exists() || newData.parent().child('3').child('mediaTransport').val() === 'sfu') && ($seat === '4' || !newData.parent().child('4').exists() || newData.parent().child('4').child('mediaTransport').val() === 'sfu') && ($seat === '5' || !newData.parent().child('5').exists() || newData.parent().child('5').child('mediaTransport').val() === 'sfu') && ($seat === '6' || !newData.parent().child('6').exists() || newData.parent().child('6').child('mediaTransport').val() === 'sfu') && ($seat === '7' || !newData.parent().child('7').exists() || newData.parent().child('7').child('mediaTransport').val() === 'sfu') && ($seat === '8' || !newData.parent().child('8').exists() || newData.parent().child('8').child('mediaTransport').val() === 'sfu') && ($seat === '9' || !newData.parent().child('9').exists() || newData.parent().child('9').child('mediaTransport').val() === 'sfu') && ($seat === '10' || !newData.parent().child('10').exists() || newData.parent().child('10').child('mediaTransport').val() === 'sfu') && ($seat === '11' || !newData.parent().child('11').exists() || newData.parent().child('11').child('mediaTransport').val() === 'sfu') && ($seat === '12' || !newData.parent().child('12').exists() || newData.parent().child('12').child('mediaTransport').val() === 'sfu')) || (data.exists() && !data.child('mediaTransport').exists() && !newData.child('mediaTransport').exists()))",
             "uid": {
               ".validate": "newData.isString() && newData.val() === auth.uid"
             },
@@ -96,14 +30,14 @@
           ".read": "auth != null && $room.matches(/^[a-f0-9]{32}$/)"
         },
         "presenter": {
-          ".read": "auth != null && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid)",
-          ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid || ((root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid) && !(root.child('rooms').child($room).child('seats').child(data.child('seat').val()).child('uid').val() === data.child('uid').val())))) || ((root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid) && !data.exists() && newData.child('uid').val() === auth.uid))",
+          ".read": "auth != null && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid)",
+          ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && ((!newData.exists() && (!data.exists() || data.child('uid').val() === auth.uid || ((root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid) && !(root.child('rooms').child($room).child('seats').child(data.child('seat').val()).child('uid').val() === data.child('uid').val())))) || ((root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid) && !data.exists() && newData.child('uid').val() === auth.uid))",
           ".validate": "newData.hasChildren(['uid', 'seat', 'shareId'])",
           "uid": {
             ".validate": "newData.isString() && newData.val() === auth.uid"
           },
           "seat": {
-            ".validate": "newData.isString() && newData.val().matches(/^[1-4]$/) && root.child('rooms').child($room).child('seats').child(newData.val()).child('uid').val() === auth.uid"
+            ".validate": "newData.isString() && newData.val().matches(/^([1-9]|1[0-2])$/) && root.child('rooms').child($room).child('seats').child(newData.val()).child('uid').val() === auth.uid"
           },
           "shareId": {
             ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
@@ -114,16 +48,16 @@
         },
         "teamCode": {
           ".read": "auth != null && $room.matches(/^[a-f0-9]{32}$/)",
-          ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid)",
+          ".write": "auth != null && $room.matches(/^[a-f0-9]{32}$/) && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid)",
           ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}$/)"
         },
         "signals": {
           "$from": {
             ".write": "auth != null && auth.uid === $from && !newData.exists()",
             "$to": {
-              ".read": "auth != null && auth.uid === $to && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid)",
+              ".read": "auth != null && auth.uid === $to && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid)",
               "$message": {
-                ".write": "auth != null && $from !== $to && ((!newData.exists() && (auth.uid === $from || auth.uid === $to)) || (!data.exists() && auth.uid === $from && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid) && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === $to)))",
+                ".write": "auth != null && $from !== $to && ((!newData.exists() && (auth.uid === $from || auth.uid === $to)) || (!data.exists() && auth.uid === $from && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === auth.uid || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === auth.uid) && (root.child('rooms').child($room).child('seats').child('1').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('2').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('3').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('4').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('5').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('6').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('7').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('8').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('9').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('10').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('11').child('uid').val() === $to || root.child('rooms').child($room).child('seats').child('12').child('uid').val() === $to)))",
                 ".validate": "$message.matches(/^[-A-Za-z0-9_]{20}$/) && newData.hasChildren(['kind', 'generation', 'body'])",
                 "kind": {
                   ".validate": "newData.isString() && newData.val().matches(/^(description|candidate)$/)"
@@ -145,8 +79,8 @@
     },
     "teamCodes": {
       "$code": {
-        ".read": "auth != null && $code.matches(/^[0-9]{4}$/)",
-        ".write": "auth != null && $code.matches(/^[0-9]{4}$/) && (((!data.exists() || !(root.child('rooms').child(data.child('room').val()).child('seats').child('1').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('2').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('3').exists() || root.child('rooms').child(data.child('room').val()).child('seats').child('4').exists())) && (!newData.exists() || (newData.child('uid').val() === auth.uid && (root.child('rooms').child(newData.child('room').val()).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child(newData.child('room').val()).child('seats').child('4').child('uid').val() === auth.uid)))) || (!newData.exists() && data.exists() && (root.child('rooms').child(data.child('room').val()).child('seats').child('1').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('2').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('3').child('uid').val() === auth.uid || root.child('rooms').child(data.child('room').val()).child('seats').child('4').child('uid').val() === auth.uid)))",
+        ".read": false,
+        ".write": false,
         ".validate": "newData.hasChildren(['room', 'uid'])",
         "room": {
           ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"

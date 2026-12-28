@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { CloudflareTurnError, issueCloudflareCredentials } from '../src/credentials'
 import { handle, type Env } from '../src/index'
-import { extractLinkPreview, isPublicHttpUrl } from '../src/linkPreview'
+import { extractLinkPreview, fetchLinkPreview, isPublicHttpUrl } from '../src/linkPreview'
 
 const origin = 'https://call.example'
 const allow = { limit: async () => ({ success: true }) }
@@ -33,7 +33,7 @@ function stubs() {
       expiresAt: Date.now() + 60_000,
     })),
     fetchLinkPreview: vi.fn(async (url: string) => ({
-      url, title: 'Example Page', description: 'A page description', siteName: 'example.com', image: 'https://example.com/og.png',
+      url, title: 'Example Page', description: 'A page description', siteName: 'example.com',
     })),
   }
 }
@@ -157,6 +157,72 @@ it('routes SFU operations for any room only to its authenticated SFU members', a
   expect((await handle(sfuRequest('a'.repeat(32)), env, deps)).status).toBe(503)
 })
 
+it('routes team-code issuance and resolution through the authenticated directory', async () => {
+  const deps = stubs()
+  const bodies: unknown[] = []
+  const fetch = vi.fn(async (request: Request) => {
+    const body = await request.json() as { action: string; room?: string }
+    bodies.push(body)
+    if (body.action === 'issue') return Response.json({ code: '0042' })
+    if (body.action === 'resolve') return Response.json({ room: 'a'.repeat(32) })
+    return Response.json({ ok: true })
+  })
+  const configured = {
+    ...env,
+    TEAM_CODE_ROOM: { idFromName: (name: string) => name, get: () => ({ fetch }) },
+  }
+  const issue = new Request('https://worker.example/team-code', {
+    method: 'POST',
+    headers: { Origin: origin, Authorization: `Bearer ${'a'.repeat(40)}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'issue', room: 'a'.repeat(32), seat: '1' }),
+  })
+  expect((await handle(issue, configured, deps)).status).toBe(200)
+  const resolve = new Request('https://worker.example/team-code', {
+    method: 'POST',
+    headers: {
+      Origin: origin,
+      Authorization: `Bearer ${'a'.repeat(40)}`,
+      'Content-Type': 'application/json',
+      'CF-Connecting-IP': '203.0.113.10',
+    },
+    body: JSON.stringify({ action: 'resolve', code: '0042' }),
+  })
+  expect(await (await handle(resolve, configured, deps)).json()).toEqual({ room: 'a'.repeat(32) })
+  expect(bodies[1]).toMatchObject({
+    action: 'resolve', code: '0042', source: '203.0.113.10',
+  })
+})
+
+it('enforces auth, membership, and rate limits on /sfu WebSocket upgrades', async () => {
+  const deps = stubs()
+  const fetch = vi.fn(async () => new Response(null, { status: 200 }))
+  const configured = {
+    ...env,
+    SFU_APP_ID: 'app',
+    SFU_APP_SECRET: 'secret',
+    SFU_ROOM: { idFromName: (name: string) => name, get: () => ({ fetch }) },
+  }
+  const wsReq = (token = 'a'.repeat(40)) => new Request(
+    `https://worker.example/sfu?room=${'a'.repeat(32)}&seat=1&client=${'c'.repeat(32)}`,
+    {
+      method: 'GET',
+      headers: {
+        Origin: origin,
+        Upgrade: 'websocket',
+        ...(token ? { 'Sec-WebSocket-Protocol': token } : {}),
+        'CF-Connecting-IP': '203.0.113.20',
+      },
+    },
+  )
+  expect((await handle(wsReq(''), configured, deps)).status).toBe(401)
+  expect((await handle(wsReq(), { ...configured, SFU_SOURCE_LIMIT: { limit: async () => ({ success: false }) } }, deps)).status).toBe(429)
+  expect((await handle(wsReq(), { ...configured, SFU_MEMBER_LIMIT: { limit: async () => ({ success: false }) } }, deps)).status).toBe(429)
+  deps.verifyUser.mockResolvedValueOnce('outsider')
+  expect((await handle(wsReq(), configured, deps)).status).toBe(403)
+  expect((await handle(wsReq(), configured, deps)).status).toBe(200)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('serves /link-preview for authenticated room members and blocks private/non-HTTP URLs', async () => {
   const deps = stubs()
   const previewReq = (url: string) => new Request('https://worker.example/link-preview', {
@@ -172,17 +238,21 @@ it('serves /link-preview for authenticated room members and blocks private/non-H
       title: 'Example Page',
       description: 'A page description',
       siteName: 'example.com',
-      image: 'https://example.com/og.png',
     },
   })
   expect((await handle(previewReq('http://127.0.0.1:8080/secret'), env, deps)).status).toBe(400)
   expect((await handle(previewReq('http://localhost/admin'), env, deps)).status).toBe(400)
   expect((await handle(previewReq('javascript:alert(1)'), env, deps)).status).toBe(400)
   expect(isPublicHttpUrl('http://192.168.1.1')).toBeUndefined()
+  expect(isPublicHttpUrl('http://[::1]/secret')).toBeUndefined()
+  expect(isPublicHttpUrl('http://[::ffff:127.0.0.1]/secret')).toBeUndefined()
+  expect(isPublicHttpUrl('http://[fe80::1]/secret')).toBeUndefined()
+  expect(isPublicHttpUrl('http://100.64.0.1')).toBeUndefined()
+  expect(isPublicHttpUrl('http://224.0.0.1')).toBeUndefined()
   expect(isPublicHttpUrl('https://example.com/path')?.href).toBe('https://example.com/path')
 })
 
-it('extracts Open Graph and fallback HTML metadata safely', () => {
+it('extracts text metadata safely without external preview images', () => {
   const html = `
     <html><head>
       <title>Fallback &amp; Title</title>
@@ -197,6 +267,24 @@ it('extracts Open Graph and fallback HTML metadata safely', () => {
     title: 'OG "Title"',
     description: 'Fallback desc',
     siteName: 'Example',
-    image: 'https://example.com/assets/thumb.jpg',
   })
+})
+
+it('follows only validated link-preview redirects', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+  fetchMock
+    .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } }))
+  await expect(fetchLinkPreview('https://example.com/start')).resolves.toBeUndefined()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+
+  fetchMock.mockReset()
+  fetchMock
+    .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: '/article' } }))
+    .mockResolvedValueOnce(new Response('<html><head><title>Safe</title></head></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }))
+  await expect(fetchLinkPreview('https://example.com/start')).resolves.toMatchObject({ title: 'Safe' })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  fetchMock.mockRestore()
 })

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, MailOpen, Upload, Users } from 'lucide-react'
-import { CameraTile } from '../components/Media'
+import { CameraTile, RoomAudio } from '../components/Media'
 import { CallIcon, type CallIconName } from '../components/CallIcon'
 import { ChatPanel } from '../components/ChatPanel'
 import { SharedScreen } from '../components/SharedScreen'
@@ -30,13 +30,13 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const getAudioContext = useCallAudioContext()
   const statsId = useId()
   const chatId = useId()
-  const { roster, peers, uid, stage, notice, messages, receivedChatCount } = view
+  const { roster, peers, uid, stage, notice, messages, receivedChatCount, localStats } = view
   const unreadCount = chatOpen ? 0 : receivedChatCount - readChatCount
   const members = seats.flatMap(seat => roster[seat] ? [roster[seat]!] : [])
   const remoteMembers = members.filter(member => member.uid !== uid)
   const tileColors = roomTileColors(roster, uid)
   const pinnedMember = remoteMembers.find(member => member.uid === pinnedUid)
-  if (pinnedUid && !pinnedMember) setPinnedUid(null)
+  const activePin = pinnedMember ?? null
   const presenter = view.presenter && roster[view.presenter.seat]?.uid === view.presenter.uid ? view.presenter : null
   const presenterName = members.find(member => member.uid === presenter?.uid)?.name
   const presenterPeer = presenter && presenter.uid !== uid ? peers[presenter.uid] : undefined
@@ -70,9 +70,14 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const elapsed = formatMeetingDuration(elapsedSeconds)
   const statusMessage = notice ?? (view.sfuRetrying ? 'Reconnecting to Cloudflare media…' : ready ? undefined : stage)
   const hasScreen = Boolean(presenter || view.screen)
-  const pinLayout = Boolean(pinnedMember && !hasScreen)
+  const pinLayout = Boolean(activePin && !hasScreen)
   const solo = members.length <= 1
   const group = members.length >= 3
+  const many = members.length >= 5
+  const remoteAudioTracks = remoteMembers.flatMap(member => {
+    const track = peers[member.uid]?.tracks.mic
+    return track ? [{ uid: member.uid, name: member.name, track }] : []
+  })
   const showStats = settings.showStats || new URLSearchParams(location.search).get('stats') === '1'
 
   const tileTransitionName = (id: string) => `tile-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
@@ -190,8 +195,9 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
         {settingsButton}
       </div>
     </header>
-    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}${draggingFiles ? ' call-dragging' : ''}`}
+    <main className={`call${solo ? ' solo-call' : ''}${group ? ' group-call' : ''}${many ? ' many-call' : ''}${hasScreen ? ' screen-share' : ''}${pinLayout ? ' pinned-call' : ''}${chatOpen ? ' chat-open' : ''}${draggingFiles ? ' call-dragging' : ''}`}
       onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+      <RoomAudio tracks={remoteAudioTracks} />
       <div className="call-drop-overlay" data-open={draggingFiles} hidden={!draggingFiles} aria-hidden="true">
         <div className="call-drop-card">
           <Upload size={28} aria-hidden="true" />
@@ -200,7 +206,7 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
       </div>
       <div className="call-main">
         {showStats && <div className="stats-overlay" id={statsId} hidden={!statsOpen}>
-          {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} retry={uid => session.retryPeer(uid)} />}
+          {statsOpen && <ConnectionStats members={remoteMembers} peers={peers} localStats={localStats} retry={uid => session.retryPeer(uid)} />}
         </div>}
         {statusMessage && <div className="call-notice" role="status">{statusMessage}{stage === 'Disconnected' && <button className="button secondary" onClick={() => session.retry()}>Retry join</button>}</div>}
         {copy === 'manual' && <label className="manual-link">Invite link<input readOnly value={invite} onFocus={event => event.target.select()} /></label>}

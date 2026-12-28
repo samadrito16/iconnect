@@ -8,11 +8,15 @@ const origin = 'iconnect-app://local'
 const home = `${origin}/`
 const renderer = join(__dirname, 'renderer')
 let turnOrigin = ''
+let turnWsOrigin = ''
 try {
   const { turnEndpoint } = JSON.parse(readFileSync(join(renderer, 'turn-endpoint.json'), 'utf8'))
   const url = new URL(turnEndpoint)
   if (url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/turn-credentials' &&
-      !url.search && !url.hash) turnOrigin = url.origin
+      !url.search && !url.hash) {
+    turnOrigin = url.origin
+    turnWsOrigin = url.origin.replace(/^https:/, 'wss:')
+  }
 } catch { /* No relay endpoint configured. */ }
 let mainWindow
 let pendingRoom = process.argv.map(roomFromLink).find(Boolean)
@@ -57,7 +61,7 @@ async function serveLocal(request) {
     "img-src 'self' data:",
     "font-src 'self'",
     "media-src 'self' blob:",
-    `connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app ${turnOrigin}`,
+    `connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com wss://*.firebasedatabase.app ${turnOrigin} ${turnWsOrigin}`,
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'none'",

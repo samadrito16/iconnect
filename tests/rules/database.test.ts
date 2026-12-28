@@ -25,14 +25,20 @@ it('keeps rooms unlisted and requires authentication even with a link', async ()
   await assertSucceeds(get(ref(db('alex'), `${room}/seats`)))
 })
 
-it('accepts exactly four different seat owners even under contention', async () => {
-  const occupants = ['alex', 'bryn', 'casey']
+it('does not allow team-code enumeration through Firebase', async () => {
+  await assertFails(get(ref(db('alex'), 'teamCodes/0042')))
+  await assertFails(set(ref(db('alex'), 'teamCodes/0042'), { room: 'a'.repeat(32), uid: 'alex' }))
+  await assertFails(get(ref(env.unauthenticatedContext().database(), 'teamCodes/0042')))
+})
+
+it('accepts up to 12 different seat owners even under contention', async () => {
+  const occupants = ['alex', 'bryn', 'casey', 'dana', 'eli', 'faye', 'gus', 'hana', 'ivan', 'jude', 'kai']
   await Promise.all(occupants.map((uid, index) => set(ref(db(uid), `${room}/seats/${index + 1}`), member(uid))))
-  const claims = await Promise.allSettled(['dev', 'em'].map(uid => set(ref(db(uid), `${room}/seats/4`), member(uid))))
+  const claims = await Promise.allSettled(['dev', 'em'].map(uid => set(ref(db(uid), `${room}/seats/12`), member(uid))))
   expect(claims.filter(claim => claim.status === 'fulfilled')).toHaveLength(1)
-  await assertFails(set(ref(db('ezra'), `${room}/seats/5`), member('ezra')))
+  await assertFails(set(ref(db('ezra'), `${room}/seats/13`), member('ezra')))
   await assertFails(set(ref(db('ezra'), `${room}/seats/1`), member('ezra')))
-  await assertFails(remove(ref(db('ezra'), `${room}/seats/4`)))
+  await assertFails(remove(ref(db('ezra'), `${room}/seats/12`)))
   await assertSucceeds(update(ref(db('alex'), `${room}/seats/1`), { mic: false }))
 })
 

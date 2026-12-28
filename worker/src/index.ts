@@ -3,8 +3,10 @@ import { CloudflareTurnError, issueCloudflareCredentials, issueStaticCredentials
 import { fetchLinkPreview, isPublicHttpUrl } from './linkPreview'
 import { checkSeat, readMediaRoom, verifyUser } from './membership'
 import { parseSfuRequest, type RoomNamespace } from './sfu'
+import type { TeamCodeNamespace } from './teamCodes'
 
 export { SfuRoom } from './sfu'
+export { TeamCodeDirectory } from './teamCodes'
 
 interface Limit { limit(value: { key: string }): Promise<{ success: boolean }> }
 export interface Env {
@@ -20,6 +22,7 @@ export interface Env {
   SFU_APP_ID?: string
   SFU_APP_SECRET?: string
   SFU_ROOM?: RoomNamespace
+  TEAM_CODE_ROOM?: TeamCodeNamespace
   SFU_SOURCE_LIMIT?: Limit
   SFU_MEMBER_LIMIT?: Limit
   SOURCE_LIMIT: Limit
@@ -42,7 +45,48 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   headers.set('Access-Control-Allow-Origin', origin)
   const { pathname } = new URL(request.url)
   const sfu = pathname === '/sfu'
-  if (!sfu && pathname !== '/turn-credentials' && pathname !== '/link-preview') return reply(404, { error: 'Unknown endpoint' })
+  const teamCode = pathname === '/team-code'
+  if (!sfu && !teamCode && pathname !== '/turn-credentials' && pathname !== '/link-preview') return reply(404, { error: 'Unknown endpoint' })
+  const source = request.headers.get('CF-Connecting-IP') ?? 'unknown'
+  if (sfu && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+    if (request.method !== 'GET') return reply(405, { error: 'Use GET for WebSocket upgrades' })
+    const protocol = request.headers.get('Sec-WebSocket-Protocol') ?? ''
+    const token = protocol.match(/^[\w.-]{20,4096}$/)?.[0]
+    if (!token) return reply(401, { error: 'Authentication required' })
+    const sourceResult = await (env.SFU_SOURCE_LIMIT ?? env.SOURCE_LIMIT).limit({ key: source })
+    if (!sourceResult.success) return reply(429, { error: 'Too many requests' })
+    const url = new URL(request.url)
+    const room = url.searchParams.get('room')
+    const seat = url.searchParams.get('seat')
+    const client = url.searchParams.get('client')
+    if (!validRoom(room) || !seats.includes(seat as Seat) || !validRoom(client)) {
+      return reply(400, { error: 'Invalid WebSocket room or member' })
+    }
+    let uid: string
+    try { uid = await deps.verifyUser(token, env.FIREBASE_PROJECT_ID) }
+    catch { return reply(401, { error: 'Invalid Firebase identity' }) }
+    try {
+      const memberResult = await (env.SFU_MEMBER_LIMIT ?? env.MEMBER_LIMIT).limit({ key: uid })
+      if (!memberResult.success) return reply(429, { error: 'Too many requests' })
+    } catch {
+      return reply(502, { error: 'Rate limiter unavailable' })
+    }
+    if (!env.SFU_APP_ID || !env.SFU_APP_SECRET || !env.SFU_ROOM) return reply(503, { error: 'SFU is unavailable' })
+    try {
+      const { roster, presenter } = await deps.readMediaRoom(env.FIREBASE_DATABASE_URL, token, room)
+      const member = roster[seat as Seat]
+      if (member?.uid !== uid || member.mediaTransport !== 'sfu') return reply(403, { error: 'Media room membership required' })
+      const object = env.SFU_ROOM.get(env.SFU_ROOM.idFromName(room))
+      const result = await object.fetch(new Request('https://iconnect.internal/room', {
+        method: 'POST',
+        headers: { Upgrade: 'websocket' },
+        body: JSON.stringify({ uid, seat, roster, presenter, client, protocol, request: { action: 'list' } }),
+      }))
+      return result
+    } catch {
+      return reply(502, { error: 'Media room is temporarily unavailable' })
+    }
+  }
   if (request.method === 'OPTIONS') {
     headers.set('Access-Control-Allow-Methods', 'POST')
     headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
@@ -51,15 +95,14 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   if (request.method !== 'POST') return reply(405, { error: 'Use POST' })
   const hasStaticTurn = Boolean(env.TURN_URL && env.TURN_USERNAME && env.TURN_CREDENTIAL)
 
-  const source = request.headers.get('CF-Connecting-IP') ?? 'unknown'
   const token = request.headers.get('Authorization')?.match(/^Bearer ([\w.-]{20,4096})$/)?.[1]
   if (!token) return reply(401, { error: 'Authentication required' })
   const sourceResult = await (sfu ? env.SFU_SOURCE_LIMIT ?? env.SOURCE_LIMIT : env.SOURCE_LIMIT).limit({ key: source })
   if (!sourceResult.success) return reply(429, { error: 'Too many requests' })
   const reader = request.body?.getReader()
   if (!reader) return reply(400, { error: 'Room and seat required' })
-  const maxBody = sfu ? 64_000 : pathname === '/link-preview' ? 4096 : 512
-  let input: { room?: unknown; seat?: unknown; url?: unknown; client?: unknown }
+  const maxBody = sfu ? 64_000 : pathname === '/link-preview' ? 4096 : teamCode ? 1024 : 512
+  let input: { room?: unknown; seat?: unknown; url?: unknown; client?: unknown; action?: unknown; code?: unknown }
   try {
     const buffer = new Uint8Array(maxBody)
     let length = 0
@@ -79,7 +122,9 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     return reply(400, { error: 'Invalid JSON' })
   }
 
-  if (!validRoom(input.room) || !seats.includes(input.seat as Seat)) return reply(400, { error: 'Invalid room or seat' })
+  if (!teamCode && (!validRoom(input.room) || !seats.includes(input.seat as Seat))) {
+    return reply(400, { error: 'Invalid room or seat' })
+  }
   const media = sfu ? parseSfuRequest(input) : undefined
   if (sfu && (!media || !validRoom(input.client))) return reply(400, { error: 'Invalid media operation' })
   let uid: string
@@ -91,13 +136,41 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
   } catch {
     return reply(502, { error: 'Rate limiter unavailable' })
   }
+  if (teamCode) {
+    if (input.action === 'resolve') {
+      if (!env.TEAM_CODE_ROOM) return reply(503, { error: 'Team code service unavailable' })
+      const object = env.TEAM_CODE_ROOM.get(env.TEAM_CODE_ROOM.idFromName('directory'))
+      const result = await object.fetch(new Request('https://iconnect.internal/team-code', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'resolve', code: input.code, source }),
+      }))
+      return new Response(result.body, { status: result.status, headers })
+    }
+    if (input.action !== 'issue' && input.action !== 'release') return reply(400, { error: 'Invalid team-code operation' })
+    if (!validRoom(input.room) || !seats.includes(input.seat as Seat)) return reply(400, { error: 'Invalid room or seat' })
+    try {
+      if (!await deps.checkSeat(env.FIREBASE_DATABASE_URL, token, input.room, input.seat as Seat, uid)) {
+        return reply(403, { error: 'Room membership required' })
+      }
+    } catch {
+      return reply(502, { error: 'Room verification unavailable' })
+    }
+    if (!env.TEAM_CODE_ROOM) return reply(503, { error: 'Team code service unavailable' })
+    const object = env.TEAM_CODE_ROOM.get(env.TEAM_CODE_ROOM.idFromName('directory'))
+    const result = await object.fetch(new Request('https://iconnect.internal/team-code', {
+      method: 'POST',
+      body: JSON.stringify({ action: input.action, room: input.room, uid }),
+    }))
+    return new Response(result.body, { status: result.status, headers })
+  }
   if (media) {
     try {
       if (!env.SFU_APP_ID || !env.SFU_APP_SECRET || !env.SFU_ROOM) return reply(503, { error: 'SFU is unavailable' })
-      const { roster, presenter } = await deps.readMediaRoom(env.FIREBASE_DATABASE_URL, token, input.room)
+      const room = input.room as string
+      const { roster, presenter } = await deps.readMediaRoom(env.FIREBASE_DATABASE_URL, token, room)
       const member = roster[input.seat as Seat]
       if (member?.uid !== uid || member.mediaTransport !== 'sfu') return reply(403, { error: 'Media room membership required' })
-      const object = env.SFU_ROOM.get(env.SFU_ROOM.idFromName(input.room))
+      const object = env.SFU_ROOM.get(env.SFU_ROOM.idFromName(room))
       const result = await object.fetch(new Request('https://iconnect.internal/room', {
         method: 'POST',
         body: JSON.stringify({ uid, seat: input.seat, roster, presenter, client: input.client, request: media }),
@@ -108,7 +181,7 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
     }
   }
   try {
-    if (!await deps.checkSeat(env.FIREBASE_DATABASE_URL, token, input.room, input.seat as Seat, uid)) {
+    if (!await deps.checkSeat(env.FIREBASE_DATABASE_URL, token, input.room as string, input.seat as Seat, uid)) {
       return reply(403, { error: 'Room membership required' })
     }
   } catch (error) {
