@@ -4,7 +4,7 @@ import { newRoom } from '../room'
 import { pairSignals, type MediaRole, type Signal, type TrackRoles } from '../firebase/signals'
 import type { RoomConnection } from '../firebase/room'
 import { withStun, type RelayCredentials } from './ice'
-import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
+import { DEFAULT_SETTINGS, presentingCameraMaxHeight, type CallSettings } from '../settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, nextScreenFallback,
   initialScreenRate, nextScreenRate, nextScreenStall, preferVideoCodecs, presentingCameraScale,
@@ -499,7 +499,15 @@ export class Peer {
     const bitrates = videoBitrates(this.settings, this.viewerCount, this.presenting)
     await Promise.all(roles.map(role => {
       const sender = this.senders.get(role)?.sender
-      return sender ? tuneSender(sender, role, this.presenting, this.settings, this.screenRate.fps, bitrates[role]) : undefined
+      if (!sender) return undefined
+      const effectiveMaxHeight = this.presenting
+        ? Math.min(720, presentingCameraMaxHeight(this.settings.presentingCameraHeight) ?? 720)
+        : 720
+      const unpinnedCameraScale = role === 'camera' &&
+        Number.parseInt(this.settings.cameraResolution, 10) > effectiveMaxHeight
+        ? presentingCameraScale(sender.track, effectiveMaxHeight)
+        : undefined
+      return tuneSender(sender, role, this.presenting, this.settings, this.screenRate.fps, bitrates[role], unpinnedCameraScale)
     }))
   }
 

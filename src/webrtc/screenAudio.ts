@@ -5,7 +5,10 @@ const SCREEN_AUDIO_BITRATE = 128_000
 export async function configureScreenAudio(sender: RTCRtpSender) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
-  for (const encoding of parameters.encodings) encoding.maxBitrate = SCREEN_AUDIO_BITRATE
+  for (const encoding of parameters.encodings) {
+    encoding.maxBitrate = SCREEN_AUDIO_BITRATE
+    encoding.priority = 'high'
+  }
   await sender.setParameters(parameters).catch(() => {})
 }
 

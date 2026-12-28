@@ -2,7 +2,7 @@ import { CAMERA_BACKGROUND_IDS, type CameraBackgroundId } from './media/backgrou
 
 export type ScreenResolution = 'auto' | 'native' | '720p' | '1080p' | '1440p' | 'macbook' | '4k'
 export type CameraResolution = '480p' | '720p' | '1080p'
-export type PresentingCameraHeight = 360 | 480 | 720 | 'full'
+export type PresentingCameraHeight = 'auto' | 360 | 480 | 720 | 'full'
 export type CameraFps = 30 | 60
 export type ScreenFps = 'auto' | CameraFps
 export type VideoCodecPreference = 'auto' | 'H264' | 'VP9' | 'AV1'
@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS: CallSettings = {
   cameraFps: 30,
   cameraBitrate: 5_000_000,
   cameraBackground: 'none',
-  presentingCameraHeight: 480,
+  presentingCameraHeight: 'auto',
   videoCodec: 'auto',
   echoCancellation: true,
   noiseSuppression: true,
@@ -65,7 +65,7 @@ export function screenTargetSize(resolution: ScreenResolution) {
   return resolution === 'auto' ? screenSizes['1080p'] : screenSizes[resolution]
 }
 const cameraResolutions: readonly CameraResolution[] = ['480p', '720p', '1080p']
-const presentingHeights: readonly PresentingCameraHeight[] = [360, 480, 720, 'full']
+const presentingHeights: readonly PresentingCameraHeight[] = ['auto', 360, 480, 720, 'full']
 const cameraFrameRates = [30, 60] as const
 const screenFrameRates = ['auto', ...cameraFrameRates] as const
 const screenBitrates = [3_500_000, 6_000_000, 10_000_000, 15_000_000, 20_000_000, 30_000_000] as const
@@ -147,12 +147,18 @@ export function saveSettings(settings: CallSettings, storage?: Pick<Storage, 'se
   }
 }
 
-const presentingBitrateCaps: Record<Exclude<PresentingCameraHeight, 'full'>, number> = {
+const presentingBitrateCaps: Record<360 | 480 | 720, number> = {
   360: 700_000,
   480: 1_000_000,
   720: 2_000_000,
 }
 
+export function presentingCameraMaxHeight(height: PresentingCameraHeight): 360 | 480 | 720 | undefined {
+  if (height === 'full') return undefined
+  return height === 'auto' ? 360 : height
+}
+
 export function presentingCameraCap(height: PresentingCameraHeight): number | undefined {
-  return height === 'full' ? undefined : presentingBitrateCaps[height]
+  const resolved = presentingCameraMaxHeight(height)
+  return resolved === undefined ? undefined : presentingBitrateCaps[resolved]
 }

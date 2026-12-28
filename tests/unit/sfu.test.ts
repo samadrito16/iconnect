@@ -211,8 +211,120 @@ it('republishes with a single encoding when the browser rejects simulcast', asyn
     media.start()
     await vi.advanceTimersByTimeAsync(1)
     expect(attempts.map(layers => layers.length)).toEqual([3, 1])
-    expect(attempts[1][0]).toMatchObject({ maxBitrate: DEFAULT_SETTINGS.cameraBitrate, scaleResolutionDownBy: 1 })
+    expect(attempts[1][0]).toMatchObject({ maxBitrate: DEFAULT_SETTINGS.cameraBitrate, scaleResolutionDownBy: 1.5 })
     expect(operations.filter(action => action === 'publish' || action === 'ready')).toEqual(['publish', 'ready'])
+  } finally {
+    media.close()
+  }
+})
+
+it('applies camera-demand upgrades immediately and waits 3s before downgrading simulcast layers', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('window', new EventTarget())
+  const sockets: Array<{
+    readyState: number
+    onmessage?: (event: { data: string }) => void
+    close(): void
+    emit(frame: unknown): void
+  }> = []
+  class DemandSocket {
+    static OPEN = 1
+    static CONNECTING = 0
+    readyState = DemandSocket.OPEN
+    onmessage?: (event: { data: string }) => void
+    constructor() { sockets.push(this) }
+    emit(frame: unknown) { this.onmessage?.({ data: JSON.stringify(frame) }) }
+    close() { this.readyState = 3 }
+  }
+  vi.stubGlobal('WebSocket', DemandSocket)
+  const parameterUpdates: Array<Array<{ rid?: string; active?: boolean; priority?: string; scale?: number }>> = []
+  let currentEncodings: RTCRtpEncodingParameters[] = [
+    { rid: 'a', active: true }, { rid: 'b', active: true }, { rid: 'c', active: true },
+  ]
+  class SimulcastPeer extends EventTarget {
+    connectionState = 'connected'
+    iceConnectionState = 'connected'
+    iceGatheringState = 'complete'
+    localDescription?: RTCSessionDescriptionInit
+    addTransceiver(track: MediaStreamTrack, options: RTCRtpTransceiverInit) {
+      currentEncodings = structuredClone(options.sendEncodings ?? [])
+      return {
+        mid: '0',
+        sender: {
+          track,
+          getParameters: () => ({ encodings: structuredClone(currentEncodings) }),
+          setParameters: async (params: RTCRtpSendParameters) => {
+            currentEncodings = structuredClone(params.encodings)
+            parameterUpdates.push(currentEncodings.map(({ rid, active, priority, scaleResolutionDownBy }) => ({
+              rid, active, priority, scale: scaleResolutionDownBy,
+            })))
+          },
+        },
+      }
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\n' } as const }
+    async setLocalDescription(value: RTCSessionDescriptionInit) { this.localDescription = value }
+    async setRemoteDescription() {}
+    async getStats() { return new Map() }
+    getTransceivers() { return [] }
+    close() {}
+  }
+  vi.stubGlobal('RTCPeerConnection', SimulcastPeer)
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body)) as { action: string }
+    if (action === 'list') return Response.json({ publications: [] })
+    if (action === 'publish') return Response.json({
+      description: { type: 'answer', sdp: 'v=0\r\n' },
+      cameraLayers: ['a', 'b', 'c'],
+    })
+    return Response.json({})
+  }))
+
+  const room = { roomId: 'c'.repeat(32), seat: '1', getToken: async () => 'token' } as RoomConnection
+  const relay = { get: async () => [] } as unknown as RelayCredentials
+  const media = new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {})
+  try {
+    media.setTracks({ camera: { readyState: 'live', getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack })
+    media.start()
+    await vi.advanceTimersByTimeAsync(1)
+    const initialCount = parameterUpdates.length
+    // Initial unpinned stream caps layer 'a' at 720p (scale 1.5), never 1080p.
+    expect(parameterUpdates.at(-1)?.[0]).toEqual({ rid: 'a', active: true, priority: 'medium', scale: 1.5 })
+
+    // Downgrade to 'c' waits 3s hysteresis; cancelling with immediate 'a' keeps layer 'a' at 720p.
+    sockets[0].emit({ type: 'camera-demand', rid: 'c', pinned: false })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(parameterUpdates).toHaveLength(initialCount)
+    sockets[0].emit({ type: 'camera-demand', rid: 'a', pinned: false })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(parameterUpdates).toHaveLength(initialCount)
+
+    // Uncancelled downgrade to 'b' fires after 3s and pauses layer 'a'.
+    sockets[0].emit({ type: 'camera-demand', rid: 'b', pinned: false })
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(parameterUpdates).toHaveLength(initialCount)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(parameterUpdates.at(-1)).toEqual([
+      { rid: 'a', active: false, priority: 'low', scale: 1.5 },
+      { rid: 'b', active: true, priority: 'low', scale: 2.25 },
+      { rid: 'c', active: true, priority: 'low', scale: 3 },
+    ])
+
+    // Pinning upgrades immediately to 1080p (scale 1) with high priority.
+    sockets[0].emit({ type: 'camera-demand', rid: 'a', pinned: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(parameterUpdates.at(-1)).toEqual([
+      { rid: 'a', active: true, priority: 'high', scale: 1 },
+      { rid: 'b', active: true, priority: 'low', scale: 2.25 },
+      { rid: 'c', active: true, priority: 'low', scale: 3 },
+    ])
+
+    // Unpinning while staying on 'a' (small call) downgrades back to 720p after 3s hysteresis.
+    sockets[0].emit({ type: 'camera-demand', rid: 'a', pinned: false })
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(parameterUpdates.at(-1)?.[0].scale).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(parameterUpdates.at(-1)?.[0]).toEqual({ rid: 'a', active: true, priority: 'medium', scale: 1.5 })
   } finally {
     media.close()
   }

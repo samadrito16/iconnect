@@ -1,12 +1,12 @@
-import { cameraRids } from './sfuProtocol'
+import { cameraRids, type CameraRid } from './sfuProtocol'
 import {
-  DEFAULT_SETTINGS, presentingCameraCap, screenTargetSize, type CallSettings,
-  type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
+  DEFAULT_SETTINGS, presentingCameraCap, presentingCameraMaxHeight, screenTargetSize, type CallSettings,
+  type PresentingCameraHeight, type ScreenPriority, type ScreenResolution, type VideoCodecPreference,
 } from '../settings'
 
-export const PRESENTING_CAMERA_BITRATE = 1_000_000
+export const PRESENTING_CAMERA_BITRATE = 700_000
 export const PRESENTING_CAMERA_FPS = 30
-export const PRESENTING_CAMERA_HEIGHT = 480
+export const PRESENTING_CAMERA_HEIGHT = 360
 export const VOICE_AUDIO_BITRATE = 48_000
 export const MUSIC_AUDIO_BITRATE = 128_000
 export const CAMERA_CODECS = ['video/H264', 'video/VP9', 'video/VP8', 'video/AV1'] as const
@@ -129,12 +129,13 @@ export function nextScreenStall(
 
 export function presentingCameraScale(
   track?: MediaStreamTrack | null,
-  targetHeight: number | 'full' = PRESENTING_CAMERA_HEIGHT,
+  targetHeight: PresentingCameraHeight | number = PRESENTING_CAMERA_HEIGHT,
 ) {
-  if (targetHeight === 'full') return 1
+  const resolved = typeof targetHeight === 'number' ? targetHeight : presentingCameraMaxHeight(targetHeight)
+  if (resolved === undefined) return 1
   const settings = track?.getSettings?.()
   if (!settings?.width || !settings?.height) return 1
-  return Math.max(1, Math.min(settings.width, settings.height) / targetHeight)
+  return Math.max(1, Math.min(settings.width, settings.height) / resolved)
 }
 
 export function screenScale(
@@ -166,33 +167,52 @@ export function videoBitrates(settings: CallSettings, viewerCount: number, prese
 }
 
 export function cameraEncodings(
-  settings: CallSettings, presenting: boolean, track: MediaStreamTrack | null, simulcast: boolean,
+  settings: CallSettings,
+  presenting: boolean,
+  track: MediaStreamTrack | null,
+  simulcast: boolean,
+  demandedRid: CameraRid = 'a',
+  pinned = false,
 ): RTCRtpEncodingParameters[] {
   const budget = cameraBitrateCap(settings, presenting)
-  const height = Math.min(Number.parseInt(settings.cameraResolution, 10),
-    presenting && settings.presentingCameraHeight !== 'full' ? settings.presentingCameraHeight : Infinity)
-  const heights = [height, Math.min(720, Math.floor(height * 2 / 3)), Math.min(360, Math.max(240, Math.floor(height / 3)))]
-  const medium = Math.min(1_500_000, Math.round(budget * 0.23))
-  const low = Math.min(450_000, Math.round(budget * 0.09))
+  const presentingHeight = presenting ? presentingCameraMaxHeight(settings.presentingCameraHeight) : undefined
+  const configuredHeight = Number.parseInt(settings.cameraResolution, 10)
+  // Stream 1080p only when a viewer explicitly pins this camera; cap unpinned streams at 720p max.
+  const maxHeight = pinned ? configuredHeight : Math.min(configuredHeight, 720)
+  const topHeight = Math.min(maxHeight, presentingHeight ?? Infinity)
+  const mediumHeight = topHeight > 480 ? 480 : topHeight > 360 ? 360 : 240
+  const lowHeight = topHeight > 360 ? 360 : 240
+  const heights = [topHeight, mediumHeight, lowHeight]
+  const medium = Math.min(900_000, Math.round(budget * 0.22))
+  const low = Math.min(350_000, Math.round(budget * 0.09))
   const rates = simulcast ? [budget - medium - low, medium, low] : [budget]
+  const demandedIndex = cameraRids.indexOf(demandedRid)
   return rates.map((maxBitrate, index) => ({
-    ...(simulcast ? { rid: cameraRids[index] } : {}),
+    ...(simulcast ? { rid: cameraRids[index], active: index >= demandedIndex } : {}),
     maxBitrate,
     scaleResolutionDownBy: presentingCameraScale(track, heights[index]),
     maxFramerate: index === 0 ? settings.cameraFps : index === 1 ? Math.min(settings.cameraFps, 30) : Math.min(settings.cameraFps, 24),
   }))
 }
 
-export async function tuneSfuCamera(sender: RTCRtpSender, settings: CallSettings, presenting: boolean) {
+export async function tuneSfuCamera(
+  sender: RTCRtpSender,
+  settings: CallSettings,
+  presenting: boolean,
+  demandedRid: CameraRid = 'a',
+  pinned = false,
+) {
   const parameters = sender.getParameters()
   if (!parameters.encodings?.length) return
-  const layers = cameraEncodings(settings, presenting, sender.track, parameters.encodings.some(encoding => encoding.rid))
+  const hasSimulcast = parameters.encodings.some(encoding => encoding.rid)
+  const layers = cameraEncodings(settings, presenting, sender.track, hasSimulcast, demandedRid, pinned)
   for (const encoding of parameters.encodings) {
     const layer = layers.find(candidate => candidate.rid === encoding.rid) ?? layers[0]
     encoding.maxBitrate = layer.maxBitrate
     encoding.scaleResolutionDownBy = layer.scaleResolutionDownBy
     encoding.maxFramerate = layer.maxFramerate
-    encoding.priority = 'low'
+    if (hasSimulcast) encoding.active = layer.active ?? true
+    encoding.priority = encoding.rid === 'a' && demandedRid === 'a' ? (pinned ? 'high' : 'medium') : 'low'
   }
   parameters.degradationPreference = 'balanced'
   await sender.setParameters(parameters)
@@ -211,11 +231,15 @@ export async function tuneSender(
   if (!parameters.encodings?.length) return
   if (role === 'mic') {
     const maxBitrate = settings.audioQuality === 'music' ? MUSIC_AUDIO_BITRATE : VOICE_AUDIO_BITRATE
-    for (const encoding of parameters.encodings) encoding.maxBitrate = maxBitrate
-    try { await sender.setParameters(parameters) } catch { /* Audio bitrate caps are optional. */ }
+    for (const encoding of parameters.encodings) {
+      encoding.maxBitrate = maxBitrate
+      encoding.priority = 'high'
+    }
+    try { await sender.setParameters(parameters) } catch { /* Audio bitrate/priority caps are optional. */ }
     return
   }
-  const throttledCamera = role === 'camera' && presenting && settings.presentingCameraHeight !== 'full'
+  const resolvedPresentingHeight = presenting ? presentingCameraMaxHeight(settings.presentingCameraHeight) : undefined
+  const throttledCamera = role === 'camera' && resolvedPresentingHeight !== undefined
   const maxBitrate = videoBitrate ?? (role === 'screen' ? settings.screenBitrate : cameraBitrateCap(settings, presenting))
   const scale = role === 'screen' ? screenScale(sender.track, settings.screenResolution, settings.screenPriority) : (videoScale ?? 1)
   for (const encoding of parameters.encodings) {
@@ -226,7 +250,7 @@ export async function tuneSender(
       if (scale > 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
     } else if (throttledCamera || (videoScale !== undefined && videoScale > 1)) {
       encoding.maxFramerate = PRESENTING_CAMERA_FPS
-      encoding.scaleResolutionDownBy = videoScale ?? presentingCameraScale(sender.track, settings.presentingCameraHeight)
+      encoding.scaleResolutionDownBy = videoScale ?? presentingCameraScale(sender.track, resolvedPresentingHeight)
     } else {
       delete encoding.maxFramerate
       if (encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = 1

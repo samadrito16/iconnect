@@ -577,5 +577,137 @@ it('supports incremental subscribe without recreating the SFU session and relays
   await room.webSocketMessage(sockets[1] as never, JSON.stringify({ type: 'receipt', payload: 'file-id', to: ['alex'] }))
   await room.webSocketMessage(sockets[0] as never, encodeTargetedChunk(chunk, ['bryn']))
   expect(sockets.map(socket => socket.sent.length)).toEqual(afterLeave)
+})
 
+it('pushes camera-demand tier updates to publishers when subscribers change simulcast layers', async () => {
+  const state = new Map<string, unknown>()
+  const sockets: Array<{
+    sent: string[]
+    attachment?: unknown
+    serializeAttachment(v: unknown): void
+    deserializeAttachment(): unknown
+    send(v: string): void
+    addEventListener(): void
+  }> = []
+  const provider = vi.fn(async (url: string, init: RequestInit) => {
+    const body = init.body && JSON.parse(String(init.body))
+    if (url.endsWith('/sessions/new')) return Response.json({ sessionId: 'session-1' })
+    if (url.endsWith('/tracks/new')) {
+      const simulcastSdp = `${sdp}m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=simulcast:recv a;b;c\r\n`
+      return Response.json({
+        sessionDescription: { type: body.sessionDescription ? 'answer' : 'offer', sdp: simulcastSdp },
+        tracks: body.tracks.map(({ trackName }: { trackName: string }) => ({ trackName, mid: '0' })),
+      })
+    }
+    if (url.endsWith('/tracks/update')) {
+      return Response.json({ tracks: body.tracks.map(({ mid }: { mid: string }) => ({ mid })) })
+    }
+    return new Response(null, { status: 204 })
+  })
+  vi.stubGlobal('fetch', provider)
+  const origResponse = globalThis.Response
+  vi.stubGlobal('Response', class extends origResponse {
+    constructor(body: BodyInit | null, init?: ResponseInit) {
+      super(body, init?.status === 101 ? { ...init, status: 200 } : init)
+    }
+  })
+  const room = new SfuRoom({
+    storage: {
+      get: async <T>(key: string) => structuredClone(state.get(key)) as T,
+      put: async <T>(key: string, value: T) => { state.set(key, structuredClone(value)) },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+    },
+    acceptWebSocket(ws) { sockets.push(ws as never) },
+    getWebSockets() { return sockets as never },
+  }, env)
+  const roster: Roster = {
+    1: { uid: 'alex', name: 'Alex', mic: true, camera: true, mediaTransport: 'sfu' },
+    2: { uid: 'bryn', name: 'Bryn', mic: true, camera: false, mediaTransport: 'sfu' },
+  }
+  const makeWs = () => ({
+    sent: [] as string[],
+    attachment: undefined as unknown,
+    serializeAttachment(v: unknown) { this.attachment = structuredClone(v) },
+    deserializeAttachment() { return this.attachment },
+    send(v: string) { this.sent.push(v) },
+    addEventListener() {},
+  })
+  vi.stubGlobal('WebSocketPair', class {
+    0 = {}
+    1 = makeWs()
+  })
+
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST', headers: { Upgrade: 'websocket' },
+    body: JSON.stringify({ uid: 'alex', seat: '1', client: '1'.repeat(32), roster, request: { action: 'list' } }),
+  }))
+  const camSdp = `${sdp}m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=simulcast:send a;b;c\r\n`
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'alex', seat: '1', client: '1'.repeat(32), roster,
+      request: { action: 'publish', channel: 'inputs', connection: id, sdp: camSdp, tracks: [{ mid: '0', role: 'camera' }] },
+    }),
+  }))
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'alex', seat: '1', client: '1'.repeat(32), roster,
+      request: { action: 'ready', channel: 'inputs', connection: id },
+    }),
+  }))
+  const { publications } = await (await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({ uid: 'bryn', seat: '2', client: '2'.repeat(32), roster, request: { action: 'list' } }),
+  }))).json() as { publications: Array<{ id: string }> }
+  const camId = publications[0].id
+
+  // Subscriber joins in gallery ('b') -> Alex receives camera-demand: 'b', pinned: false.
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'subscribe', connection: id, ids: [camId], layers: { [camId]: 'b' } },
+    }),
+  }))
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'answer', connection: id, sdp },
+    }),
+  }))
+  expect(JSON.parse(sockets[0].sent.at(-1)!)).toEqual({ type: 'camera-demand', rid: 'b', pinned: false })
+
+  // Subscriber views Alex in small call ('a', unpinned) -> Alex stays capped at 720p (pinned: false).
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'subscribe', connection: id, ids: [camId], layers: { [camId]: 'a' } },
+    }),
+  }))
+  expect(JSON.parse(sockets[0].sent.at(-1)!)).toEqual({ type: 'camera-demand', rid: 'a', pinned: false })
+
+  // Subscriber pins Alex ('a', pinned: [camId]) -> Alex unlocks 1080p (pinned: true).
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'subscribe', connection: id, ids: [camId], layers: { [camId]: 'a' }, pinned: [camId] },
+    }),
+  }))
+  expect(JSON.parse(sockets[0].sent.at(-1)!)).toEqual({ type: 'camera-demand', rid: 'a', pinned: true })
+
+  // Subscriber unpins Alex and drops to thumbnail ('c') -> Alex drops to pinned: false, rid: 'c'.
+  await room.fetch(new Request('https://room.test', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid: 'bryn', seat: '2', client: '2'.repeat(32), roster,
+      request: { action: 'subscribe', connection: id, ids: [camId], layers: { [camId]: 'c' } },
+    }),
+  }))
+  expect(JSON.parse(sockets[0].sent.at(-1)!)).toEqual({ type: 'camera-demand', rid: 'c', pinned: false })
+  expect(parseSfuRequest({ action: 'subscribe', connection: id, ids: [camId], pinned: ['not-subscribed'] })).toBeUndefined()
 })

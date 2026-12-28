@@ -1,6 +1,6 @@
 import { decodeTargetedChunk, validRecipients } from '../../src/webrtc/deliveryProtocol'
 import { newRoom, validRoom, type Roster, type Seat } from '../../src/room'
-import { cameraRids, publicationsChanged, rolesForChannel, type CameraRid, type Subscription, type Publication, type SfuChannel, type SfuRequest } from '../../src/webrtc/sfuProtocol'
+import { cameraRids, maxCameraRid, publicationsChanged, rolesForChannel, type CameraDemand, type CameraRid, type Subscription, type Publication, type SfuChannel, type SfuRequest } from '../../src/webrtc/sfuProtocol'
 
 const leaseMs = 150_000
 type Track = Subscription & { mid: string }
@@ -68,10 +68,18 @@ export function parseSfuRequest(input: unknown): SfuRequest | undefined {
   if (action === 'subscribe' && Array.isArray(ids) && ids.length > 0 && ids.length <= 26 &&
       ids.every(validRoom) && new Set(ids).size === ids.length) {
     const layers = data.layers
-    if (layers === undefined) return { action, connection, ids }
-    if (!layers || typeof layers !== 'object' || Array.isArray(layers) ||
-        !Object.entries(layers).every(([id, rid]) => ids.includes(id) && cameraRids.includes(rid as CameraRid))) return
-    return { action, connection, ids, layers: layers as Record<string, CameraRid> }
+    if (layers !== undefined && (!layers || typeof layers !== 'object' || Array.isArray(layers) ||
+        !Object.entries(layers).every(([id, rid]) => ids.includes(id) && cameraRids.includes(rid as CameraRid)))) return
+    const pinned = data.pinned
+    if (pinned !== undefined && (!Array.isArray(pinned) || pinned.length > 12 ||
+        !pinned.every(id => typeof id === 'string' && ids.includes(id)) || new Set(pinned).size !== pinned.length)) return
+    return {
+      action,
+      connection,
+      ids,
+      ...(layers !== undefined && { layers: layers as Record<string, CameraRid> }),
+      ...(pinned !== undefined && { pinned: pinned as string[] }),
+    }
   }
   if (action === 'close' && (channel === 'inputs' || channel === 'screen' || channel === 'receive')) {
     return { action, channel, connection }
@@ -143,7 +151,8 @@ export class SfuRoom {
             void this.webSocketMessage(server, event?.data as string | ArrayBuffer).catch(() => {})
           })
         }
-        this.sendPublications(server, snapshot.publications)
+        const initialDemand = this.demandMap(snapshot.members)[attachment.uid]
+        this.sendPublications(server, snapshot.publications, initialDemand)
       })
       const headers = context.protocol ? { 'Sec-WebSocket-Protocol': context.protocol } : undefined
       return new Response(null, { status: 101, headers, webSocket: pair[0] } as ResponseInit)
@@ -267,9 +276,10 @@ export class SfuRoom {
       const members = await this.members()
       const presenter = await this.presenter()
       const before = this.publicationKey(members, presenter)
+      const beforeDemand = this.demandMap(members)
       const retired = this.prune(members)
       if (retired.length) {
-        await this.save(members, presenter, before)
+        await this.save(members, presenter, before, beforeDemand)
         for (const [seat, member] of retired) this.retire(seat, member)
       } else await this.scheduleExpiry(members)
     })
@@ -285,11 +295,20 @@ export class SfuRoom {
     return this.currentPresenter
   }
 
-  private async save(members: Members, presenter: string | undefined, before: string) {
+  private async save(
+    members: Members,
+    presenter: string | undefined,
+    before: string,
+    beforeDemand: Record<string, CameraDemand> = {},
+  ) {
     await this.state.storage.put('members', members)
     this.liveMembers = members
     await this.scheduleExpiry(members)
-    if (this.publicationKey(members, presenter) !== before) this.broadcast(members, presenter)
+    const afterDemand = this.demandMap(members)
+    if (this.publicationKey(members, presenter) !== before) {
+      this.broadcast(members, presenter, afterDemand)
+    }
+    this.broadcastCameraDemand(members, beforeDemand, afterDemand)
   }
 
   private async scheduleExpiry(members: Members) {
@@ -318,15 +337,69 @@ export class SfuRoom {
     return JSON.stringify(this.publicTracks(this.publications(members, presenter)))
   }
 
-  private sendPublications(socket: SfuSocket, publications: Publication[]) {
-    try { socket.send(JSON.stringify({ type: 'publications', publications, delivery: true })) }
-    catch { this.dropSocket(socket) }
+  private demandMap(members: Members): Record<string, CameraDemand> {
+    const cameraOwner = new Map<string, string>()
+    for (const member of Object.values(members)) {
+      const inputs = member?.channels.inputs
+      if (!inputs?.ready) continue
+      for (const track of inputs.tracks) {
+        if (track.role === 'camera') cameraOwner.set(track.id, member.uid)
+      }
+    }
+    const perPublisher = new Map<string, Array<{ rid: CameraRid; pinned: boolean }>>()
+    for (const member of Object.values(members)) {
+      const receive = member?.channels.receive
+      if (!receive) continue
+      for (const track of receive.tracks) {
+        const owner = cameraOwner.get(track.id)
+        if (!owner || owner === member.uid) continue
+        const list = perPublisher.get(owner) ?? []
+        list.push({ rid: track.preferredRid ?? 'a', pinned: Boolean(track.pinned) })
+        perPublisher.set(owner, list)
+      }
+    }
+    const demand: Record<string, CameraDemand> = {}
+    for (const [uid, entries] of perPublisher) {
+      const pinned = entries.some(entry => entry.pinned)
+      const best = pinned ? 'a' : maxCameraRid(entries.map(entry => entry.rid))
+      if (best) demand[uid] = { rid: best, pinned }
+    }
+    return demand
   }
 
-  private broadcast(members: Members, presenter: string | undefined) {
+  private sendPublications(socket: SfuSocket, publications: Publication[], cameraDemand?: CameraDemand) {
+    try {
+      socket.send(JSON.stringify({
+        type: 'publications',
+        publications,
+        delivery: true,
+        ...(cameraDemand && { cameraDemand: cameraDemand.rid, cameraPinned: cameraDemand.pinned }),
+      }))
+    } catch { this.dropSocket(socket) }
+  }
+
+  private broadcast(members: Members, presenter: string | undefined, demand: Record<string, CameraDemand>) {
     for (const socket of this.state.getWebSockets?.() ?? this.sockets) {
       const member = this.socketMember(socket, members)
-      if (member) this.sendPublications(socket, this.publicTracks(this.publications(members, presenter, member.uid)))
+      if (member) {
+        this.sendPublications(socket, this.publicTracks(this.publications(members, presenter, member.uid)), demand[member.uid])
+      }
+    }
+  }
+
+  private broadcastCameraDemand(
+    members: Members,
+    beforeDemand: Record<string, CameraDemand>,
+    afterDemand: Record<string, CameraDemand>,
+  ) {
+    for (const socket of this.state.getWebSockets?.() ?? this.sockets) {
+      const member = this.socketMember(socket, members)
+      if (!member) continue
+      const next = afterDemand[member.uid] ?? { rid: 'a' as const, pinned: false }
+      const prev = beforeDemand[member.uid] ?? { rid: 'a' as const, pinned: false }
+      if (next.rid === prev.rid && next.pinned === prev.pinned) continue
+      try { socket.send(JSON.stringify({ type: 'camera-demand', rid: next.rid, pinned: next.pinned })) }
+      catch { this.dropSocket(socket) }
     }
   }
 
@@ -357,9 +430,10 @@ export class SfuRoom {
       await this.state.storage.put('presenter', presenter ?? null)
       this.currentPresenter = presenter
     }
+    const beforeDemand = this.demandMap(members)
     const retired = this.prune(members, roster)
     const persist = async () => {
-      await this.save(members, presenter, before)
+      await this.save(members, presenter, before, beforeDemand)
       for (const [seat, member] of retired) this.retire(seat, member)
     }
     const previous = members[seat]
@@ -369,7 +443,7 @@ export class SfuRoom {
         retired.push([seat, previous])
       }
       await persist()
-      return { publications: [] }
+      return { members, publications: [] }
     }
     if (previous && previous.client !== client && request.action !== 'list') {
       await persist()
@@ -380,7 +454,7 @@ export class SfuRoom {
     member.expires = Date.now() + leaseMs
     members[seat] = member
     await persist()
-    return { member, publications: this.publicTracks(this.publications(members, presenter, uid)) }
+    return { member, members, publications: this.publicTracks(this.publications(members, presenter, uid)) }
   }
 
   private sameMembership(active: Member | undefined, expected: Member): active is Member {
@@ -408,10 +482,11 @@ export class SfuRoom {
       if (!this.sameMembership(active, member)) return false
       const presenter = await this.presenter()
       const before = this.publicationKey(members, presenter)
+      const beforeDemand = this.demandMap(members)
       const updated = member.channels[channel]
       if (updated) active.channels[channel] = updated
       else delete active.channels[channel]
-      await this.save(members, presenter, before)
+      await this.save(members, presenter, before, beforeDemand)
       return true
     })
     if (!current) {
@@ -457,7 +532,8 @@ export class SfuRoom {
         const wanted = selected.map(({ track, session }) => {
           const preference = request.layers?.[track.id]
           const preferredRid = track.rids?.includes(preference as CameraRid) ? preference : undefined
-          return { track: { ...track, preferredRid }, session }
+          const pinned = track.role === 'camera' && Boolean(request.pinned?.includes(track.id))
+          return { track: { ...track, preferredRid, ...(pinned && { pinned: true }) }, session }
         })
         const cloudflareTracks = (entries: typeof wanted) => entries.map(({ track, session }) => ({
           location: 'remote', sessionId: session, trackName: track.id,
@@ -472,6 +548,11 @@ export class SfuRoom {
           const keptIds = new Set(kept.map(track => track.id))
           const added = wanted.filter(({ track }) => !keptIds.has(track.id))
           if (removed.length) await this.stop(existing.session, removed)
+          for (const track of kept) {
+            const match = wanted.find(item => item.track.id === track.id)?.track
+            if (match?.pinned) track.pinned = true
+            else delete track.pinned
+          }
           const updates = kept.flatMap(track => {
             const rid = wanted.find(item => item.track.id === track.id)?.track.preferredRid
             return rid && rid !== track.preferredRid ? [{ track, rid }] : []

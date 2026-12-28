@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, MailOpen, Upload, Users } from 'lucide-react'
 import { CameraTile, RoomAudio } from '../components/Media'
@@ -7,11 +7,12 @@ import { ChatPanel } from '../components/ChatPanel'
 import { SharedScreen } from '../components/SharedScreen'
 import { ConnectionStats } from '../components/ConnectionStats'
 import { formatMeetingDuration } from '../call/duration'
-import { cameraLayoutFor } from '../call/cameraLayout'
+import { cameraLayoutFor, type CameraLayoutMode } from '../call/cameraLayout'
 import type { CallSession, CallView } from '../call/session'
 import { useCallAudioContext } from '../media/speaking'
 import { roomTileColors } from '../media/tileColors'
-import type { CallSettings } from '../settings'
+import { presentingCameraMaxHeight, type CallSettings } from '../settings'
+import type { CameraRid } from '../webrtc/sfuProtocol'
 import { seats } from '../room'
 
 export function CallRoom({ view, session, local, name, invite, settings, settingsButton, leave }: {
@@ -139,10 +140,30 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
   const visibilityKey = `${JSON.stringify(cameraIds)}:${hasScreen}:${pinLayout}:${spotlightLayout}:${splitCameraLayout}:${chatOpen}`
   const visibleIds = visibility?.key === visibilityKey ? visibility.ids : undefined
   const prominentUid = activePin?.uid ?? (spotlightLayout ? onTiles[0].key : undefined)
-  const layout = cameraLayoutFor(cameraIds, visibleIds,
-    new Set([prominentUid, hasScreen ? presenter?.uid : undefined,
-      ...(!hasScreen && !many && !pinLayout ? shownMembers.map(member => member.uid) : [])]
-      .filter((id): id is string => Boolean(id))), activeSpeaker)
+  const activeCameraCount = onTiles.length
+  const layoutMode: CameraLayoutMode = pinLayout ? 'pinned'
+    : hasScreen ? 'presenting'
+    : spotlightLayout || activeCameraCount <= 4 ? 'full'
+    : 'gallery'
+  const presentingHeight = presentingCameraMaxHeight(settings.presentingCameraHeight)
+  const presentingRid: CameraRid = settings.presentingCameraHeight === 'full' || presentingHeight === 720 ? 'a'
+    : presentingHeight === 480 ? 'b' : 'c'
+  const layout = cameraLayoutFor(
+    cameraIds,
+    visibleIds,
+    new Set([prominentUid].filter((id): id is string => Boolean(id))),
+    activeSpeaker,
+    layoutMode,
+    presentingRid,
+  )
+  const galleryTileCount = !hasScreen && !pinLayout && !solo && !spotlightLayout && !splitCameraLayout ? allTiles.length : 0
+  const galleryCols = galleryTileCount >= 5 ? (galleryTileCount >= 10 ? 4 : 3) : undefined
+  const galleryRows = galleryCols ? Math.ceil(galleryTileCount / galleryCols) : undefined
+  const galleryStyle = galleryRows ? ({ '--gallery-rows': galleryRows } as CSSProperties) : undefined
+  const onGroupCount = splitCameraLayout && !hasScreen && !pinLayout && !solo ? onTiles.length : 0
+  const onGroupCols = onGroupCount >= 5 ? (onGroupCount >= 10 ? 4 : 3) : undefined
+  const onGroupRows = onGroupCols ? Math.ceil(onGroupCount / onGroupCols) : undefined
+  const onGroupStyle = onGroupRows ? ({ '--gallery-rows': onGroupRows } as CSSProperties) : undefined
 
   useEffect(() => {
     if (!hasScreen) setGalleryShare(undefined)
@@ -170,9 +191,10 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
     }
   }, [visibilityKey])
 
+  const pinnedUidForLayout = activePin?.uid
   useEffect(() => {
-    session.setCameraLayout(layout)
-  }, [layout, session])
+    session.setCameraLayout(layout, pinnedUidForLayout ? [pinnedUidForLayout] : [])
+  }, [layout, pinnedUidForLayout, session])
 
   function closeChat() {
     setReadChatCount(receivedChatCount)
@@ -273,10 +295,11 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
             reconnecting={screenReconnecting} />}
           {spotlightLayout && <div className="spotlight-stage">{onTiles[0].element}</div>}
           <section className={`call-grid${splitCameraLayout ? ' split-camera-grid' : ''}`} aria-label="Participants"
+            data-gallery-cols={galleryCols} style={galleryStyle}
             tabIndex={presentingStage ? 0 : undefined}>
             {spotlightLayout ? offTiles.map(tile => tile.element)
               : splitCameraLayout ? <>
-                <div className="camera-group-grid camera-on-group">{onTiles.map(tile => tile.element)}</div>
+                <div className="camera-group-grid camera-on-group" data-gallery-cols={onGroupCols} style={onGroupStyle}>{onTiles.map(tile => tile.element)}</div>
                 <div className="camera-group-grid camera-off-group">{offTiles.map(tile => tile.element)}</div>
               </>
               : allTiles.map(tile => tile.element)}

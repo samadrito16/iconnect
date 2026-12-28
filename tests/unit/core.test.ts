@@ -8,7 +8,8 @@ import {
 } from '../../src/media/devices'
 import { newRoom, newTeamCode, seats, validRoom, validTeamCode } from '../../src/room'
 import {
-  DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
+  DEFAULT_SETTINGS, loadSettings, presentingCameraCap, presentingCameraMaxHeight,
+  sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
 import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate,
@@ -177,26 +178,43 @@ describe('sender quality tuning', () => {
   it('splits independent camera and screen upload limits among viewers', () => {
     expect(videoBitrates(DEFAULT_SETTINGS, 1, false).camera).toBe(5_000_000)
     expect(videoBitrates(DEFAULT_SETTINGS, 3, false).camera).toBe(1_666_666)
-    expect(videoBitrates(DEFAULT_SETTINGS, 1, true)).toEqual({ camera: 1_000_000, screen: 15_000_000 })
-    expect(videoBitrates(DEFAULT_SETTINGS, 2, true)).toEqual({ camera: 500_000, screen: 7_500_000 })
-    expect(videoBitrates(DEFAULT_SETTINGS, 3, true)).toEqual({ camera: 333_333, screen: 5_000_000 })
+    expect(videoBitrates(DEFAULT_SETTINGS, 1, true)).toEqual({ camera: 700_000, screen: 15_000_000 })
+    expect(videoBitrates(DEFAULT_SETTINGS, 2, true)).toEqual({ camera: 350_000, screen: 7_500_000 })
+    expect(videoBitrates(DEFAULT_SETTINGS, 3, true)).toEqual({ camera: 233_333, screen: 5_000_000 })
 
     const fullCamera = { ...DEFAULT_SETTINGS, cameraBitrate: 10_000_000, screenBitrate: 3_500_000, presentingCameraHeight: 'full' } as const
     expect(videoBitrates(fullCamera, 2, true)).toEqual({ camera: 5_000_000, screen: 1_750_000 })
   })
 
-  it('keeps all simulcast layers within the camera budget with an HD top layer', () => {
+  it('keeps all simulcast layers within the camera budget, capping unpinned at 720p and unlocking 1080p when pinned', () => {
     const hdTrack = { getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack
-    const layers = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true)
-    expect(layers.map(layer => [layer.rid, layer.scaleResolutionDownBy])).toEqual([['a', 1], ['b', 1.5], ['c', 3]])
-    expect(layers.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(DEFAULT_SETTINGS.cameraBitrate)
+    const unpinnedLayers = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true)
+    expect(unpinnedLayers.map(layer => [layer.rid, layer.scaleResolutionDownBy, layer.active])).toEqual([
+      ['a', 1.5, true],
+      ['b', 2.25, true],
+      ['c', 3, true],
+    ])
+    expect(unpinnedLayers.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(DEFAULT_SETTINGS.cameraBitrate)
+
+    const pinnedLayers = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true, 'a', true)
+    expect(pinnedLayers.map(layer => [layer.rid, layer.scaleResolutionDownBy, layer.active])).toEqual([
+      ['a', 1, true],
+      ['b', 2.25, true],
+      ['c', 3, true],
+    ])
+
+    const galleryDemand = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true, 'b')
+    expect(galleryDemand.map(layer => [layer.rid, layer.active])).toEqual([['a', false], ['b', true], ['c', true]])
+    const thumbDemand = cameraEncodings(DEFAULT_SETTINGS, false, hdTrack, true, 'c')
+    expect(thumbDemand.map(layer => [layer.rid, layer.active])).toEqual([['a', false], ['b', false], ['c', true]])
+
     const settings = { ...DEFAULT_SETTINGS, cameraResolution: '720p', cameraFps: 60, cameraBitrate: 2_500_000 } as const
     expect(cameraEncodings(settings, false, hdTrack, false)).toEqual([
       { scaleResolutionDownBy: 1.5, maxBitrate: 2_500_000, maxFramerate: 60 },
     ])
     const presenting = cameraEncodings(settings, true, hdTrack, true)
-    expect(presenting[0]).toMatchObject({ scaleResolutionDownBy: 2.25, maxFramerate: 60 })
-    expect(presenting.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(1_000_000)
+    expect(presenting[0]).toMatchObject({ scaleResolutionDownBy: 3, maxFramerate: 60 })
+    expect(presenting.reduce((sum, layer) => sum + layer.maxBitrate!, 0)).toBe(700_000)
   })
 
   it('keeps the screen frame-rate target when full parameter tuning fails', async () => {
@@ -217,11 +235,11 @@ describe('sender quality tuning', () => {
     expect(finalParams?.encodings[0].maxFramerate).toBe(60)
   })
 
-  it('scales cameras to 480p and 1 Mbps at 30 fps while presenting, then restores on stop', async () => {
-    expect(presentingCameraScale({ getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack)).toBe(2.25)
-    expect(presentingCameraScale({ getSettings: () => ({ width: 1280, height: 720 }) } as MediaStreamTrack)).toBe(1.5)
-    expect(presentingCameraScale({ getSettings: () => ({ width: 1080, height: 1920 }) } as MediaStreamTrack)).toBe(2.25)
-    expect(presentingCameraScale({ getSettings: () => ({ width: 640, height: 480 }) } as MediaStreamTrack)).toBe(1)
+  it('scales cameras to 360p and 700 kbps at 30 fps while presenting, then restores on stop', async () => {
+    expect(presentingCameraScale({ getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack)).toBe(3)
+    expect(presentingCameraScale({ getSettings: () => ({ width: 1280, height: 720 }) } as MediaStreamTrack)).toBe(2)
+    expect(presentingCameraScale({ getSettings: () => ({ width: 1080, height: 1920 }) } as MediaStreamTrack)).toBe(3)
+    expect(presentingCameraScale({ getSettings: () => ({ width: 640, height: 480 }) } as MediaStreamTrack)).toBe(480 / 360)
     expect(presentingCameraScale({ getSettings: () => ({ width: 320, height: 240 }) } as MediaStreamTrack)).toBe(1)
     expect(presentingCameraScale({ getSettings: () => ({}) } as MediaStreamTrack)).toBe(1)
     expect(presentingCameraScale(undefined)).toBe(1)
@@ -238,7 +256,7 @@ describe('sender quality tuning', () => {
       maxBitrate: PRESENTING_CAMERA_BITRATE,
       priority: 'low',
       maxFramerate: PRESENTING_CAMERA_FPS,
-      scaleResolutionDownBy: 2.25,
+      scaleResolutionDownBy: 3,
     })
     expect(current.degradationPreference).toBe('maintain-resolution')
 
@@ -282,7 +300,7 @@ describe('sender quality tuning', () => {
 
     await tuneSender(sender, 'camera', true)
     expect(calls).toBe(2)
-    expect(finalParams?.encodings[0].maxBitrate).toBe(1_000_000)
+    expect(finalParams?.encodings[0].maxBitrate).toBe(700_000)
   })
 })
 
@@ -368,10 +386,13 @@ describe('call settings and live constraints', () => {
       audioQuality: 'music',
     })
 
+    expect(presentingCameraCap('auto')).toBe(700_000)
     expect(presentingCameraCap(360)).toBe(700_000)
     expect(presentingCameraCap(480)).toBe(1_000_000)
     expect(presentingCameraCap(720)).toBe(2_000_000)
     expect(presentingCameraCap('full')).toBeUndefined()
+    expect(presentingCameraMaxHeight('auto')).toBe(360)
+    expect(presentingCameraMaxHeight('full')).toBeUndefined()
   })
 
   it('builds camera, mic, and screen constraints from settings and applies live updates', async () => {
@@ -431,6 +452,7 @@ describe('call settings and live constraints', () => {
     } as unknown as RTCRtpSender
     await tuneSender(micSender, 'mic', false, { ...DEFAULT_SETTINGS, audioQuality: 'voice' })
     expect(micParams.encodings[0].maxBitrate).toBe(VOICE_AUDIO_BITRATE)
+    expect(micParams.encodings[0].priority).toBe('high')
     await tuneSender(micSender, 'mic', false, { ...DEFAULT_SETTINGS, audioQuality: 'music' })
     expect(micParams.encodings[0].maxBitrate).toBe(MUSIC_AUDIO_BITRATE)
 

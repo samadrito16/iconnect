@@ -57,8 +57,9 @@ const cameraBitrateOptions: Choice<CallSettings['cameraBitrate']>[] = [
 ]
 
 const presentingCameraOptions: Choice<PresentingCameraHeight>[] = [
-  { value: 480, label: '480p' },
+  { value: 'auto', label: 'Auto (360p, Recommended)' },
   { value: 360, label: '360p' },
+  { value: 480, label: '480p' },
   { value: 720, label: '720p' },
   { value: 'full', label: 'Full' },
 ]

@@ -6,7 +6,7 @@ import { withStun, type RelayCredentials } from './ice'
 import type { MediaTracks, PeerView } from './peer'
 import { cameraEncodings, codecPreferenceFor, initialScreenRate, preferVideoCodecs, tuneSfuCamera, tuneSender, videoBitrates } from './quality'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
-import { cameraRids, publicationRoles, publicationsChanged, rolesForChannel, type CameraLayout, type CameraRid, type Publication, type PublicationRole, type SfuChannel, type SfuRequest, type Subscription } from './sfuProtocol'
+import { cameraDemandRank, cameraRids, publicationRoles, publicationsChanged, rolesForChannel, type CameraLayout, type CameraRid, type Publication, type PublicationRole, type SfuChannel, type SfuRequest, type Subscription } from './sfuProtocol'
 import { encodeTargetedChunk, type DeliveryFrameType } from './deliveryProtocol'
 import { readStats, type ConnectionStats, type Counter } from './stats'
 
@@ -46,6 +46,7 @@ export class SfuMedia {
   private tracks: MediaTracks = {}
   private roster: string[] = []
   private cameraLayout?: CameraLayout
+  private pinnedUids: string[] = []
   private singleCameraEncoding = false
   private senders: Partial<Record<PublishChannel, Sender>> = {}
   private receiver?: Receiver
@@ -63,6 +64,10 @@ export class SfuMedia {
   private socketTimer?: ReturnType<typeof setTimeout>
   private authTimer?: ReturnType<typeof setInterval>
   private statsTimer?: ReturnType<typeof setInterval>
+  private demandedRid: CameraRid = 'a'
+  private demandedPinned = false
+  private pendingDowngrade?: { rid: CameraRid; pinned: boolean }
+  private downgradeTimer?: ReturnType<typeof setTimeout>
 
 
   constructor(
@@ -82,11 +87,15 @@ export class SfuMedia {
     this.wake()
   }
 
-  setCameraLayout(layout: CameraLayout) {
+  setCameraLayout(layout: CameraLayout, pinnedUids: readonly string[] = []) {
     const previous = this.cameraLayout
-    if (previous && Object.keys(previous).length === Object.keys(layout).length &&
-        Object.entries(layout).every(([uid, tier]) => previous[uid] === tier)) return
+    const sameLayout = Boolean(previous) && Object.keys(previous!).length === Object.keys(layout).length &&
+        Object.entries(layout).every(([uid, tier]) => previous![uid] === tier)
+    const samePinned = pinnedUids.length === this.pinnedUids.length &&
+      pinnedUids.every((uid, index) => this.pinnedUids[index] === uid)
+    if (sameLayout && samePinned) return
     this.cameraLayout = layout
+    this.pinnedUids = [...pinnedUids]
     this.wake()
   }
 
@@ -133,6 +142,11 @@ export class SfuMedia {
     window.removeEventListener('online', this.onOnline)
     clearTimeout(this.timer)
     clearTimeout(this.socketTimer)
+    clearTimeout(this.downgradeTimer)
+    this.downgradeTimer = undefined
+    this.pendingDowngrade = undefined
+    this.demandedRid = 'a'
+    this.demandedPinned = false
     if (this.authTimer) clearInterval(this.authTimer)
     if (this.statsTimer) clearInterval(this.statsTimer)
     this.socket?.close()
@@ -188,7 +202,7 @@ export class SfuMedia {
         if (version === this.snapshotVersion) this.publications = publications
         this.nextListAt = Date.now() + jitter(this.socket?.readyState === WebSocket.OPEN ? 40_000 : 8_000)
       }
-      const wanted = selectSubscriptions(this.publications!, this.roster, this.cameraLayout)
+      const wanted = selectSubscriptions(this.publications!, this.roster, this.cameraLayout, this.pinnedUids)
       const reset = this.reset
       this.reset = false
       if (reset) await this.dropAll()
@@ -263,7 +277,11 @@ export class SfuMedia {
         }
         if (typeof event.data !== 'string') return
         try {
-          const frame = JSON.parse(event.data) as { type?: unknown; from?: unknown; payload?: unknown; publications?: unknown; receipt?: unknown; delivery?: unknown }
+          const frame = JSON.parse(event.data) as {
+            type?: unknown; from?: unknown; payload?: unknown; publications?: unknown
+            receipt?: unknown; delivery?: unknown; cameraDemand?: unknown; cameraPinned?: unknown
+            rid?: unknown; pinned?: unknown
+          }
           if (frame.type === 'publications') {
             const publications = parsePublications(frame.publications)
             if (!publications) return
@@ -271,8 +289,13 @@ export class SfuMedia {
             const initial = !this.publications
             this.snapshotVersion++
             this.publications = publications
+            if (cameraRids.includes(frame.cameraDemand as CameraRid)) {
+              this.applyCameraDemand(frame.cameraDemand as CameraRid, frame.cameraPinned === true)
+            }
             if (initial) this.nextListAt = Date.now() + jitter(35_000)
             if (!this.retries) this.wake()
+          } else if (frame.type === 'camera-demand' && cameraRids.includes(frame.rid as CameraRid)) {
+            this.applyCameraDemand(frame.rid as CameraRid, frame.pinned === true)
           } else if (frame.type === 'chat' && typeof frame.from === 'string' && typeof frame.payload === 'string') {
             this.onChat?.(frame.from, frame.payload, frame.receipt === true)
           } else if (frame.type === 'receipt' && typeof frame.from === 'string' && typeof frame.payload === 'string') {
@@ -363,7 +386,7 @@ export class SfuMedia {
         const track = this.tracks[role]
         if (!track || track.readyState !== 'live') throw new Error('Capture changed.')
         const video = role === 'camera' || role === 'screen'
-        const encodings = role === 'camera' ? cameraEncodings(this.settings, this.presenting, track, simulcast)
+        const encodings = role === 'camera' ? cameraEncodings(this.settings, this.presenting, track, simulcast, this.demandedRid, this.demandedPinned)
           : role === 'screen' ? [{ maxBitrate: bitrates.screen }] : undefined
         const transceiver = next.pc.addTransceiver(track, {
           direction: 'sendonly',
@@ -388,7 +411,7 @@ export class SfuMedia {
       if (simulcast && ((cameraLayers?.length ?? 0) < 2 || (camera?.getParameters().encodings?.length ?? 0) < 2)) {
         throw new SimulcastUnavailable()
       }
-      if (simulcast && camera) await tuneSfuCamera(camera, this.settings, this.presenting)
+      if (simulcast && camera) await tuneSfuCamera(camera, this.settings, this.presenting, this.demandedRid, this.demandedPinned)
       negotiated = true
       await this.tune(next)
       await connected(next.pc, this.controller.signal)
@@ -407,7 +430,8 @@ export class SfuMedia {
     const previous = this.receiver
     if (previous && recovering(previous) && wanted.length) return
     const same = previous?.tracks.length === wanted.length &&
-      wanted.every(({ id, preferredRid }) => previous.tracks.some(track => track.id === id && track.preferredRid === preferredRid))
+      wanted.every(({ id, preferredRid, pinned }) =>
+        previous.tracks.some(track => track.id === id && track.preferredRid === preferredRid && Boolean(track.pinned) === Boolean(pinned)))
     if (previous && same && healthy(previous.pc)) return
     if (!wanted.length || this.closed) {
       if (previous) await this.drop('receive')
@@ -420,9 +444,11 @@ export class SfuMedia {
     this.receiver = next
     try {
       const layers = Object.fromEntries(wanted.flatMap(({ id, preferredRid }) => preferredRid ? [[id, preferredRid]] : []))
+      const pinned = wanted.flatMap(({ id, pinned }) => pinned ? [id] : [])
       const { tracks, description } = await this.request<{ tracks: Incoming[]; description?: RTCSessionDescriptionInit }>({
         action: 'subscribe', connection: next.id, ids: wanted.map(({ id }) => id),
         ...(Object.keys(layers).length && { layers }),
+        ...(pinned.length && { pinned }),
       })
       next.tracks = tracks
       if (!description) return
@@ -483,7 +509,7 @@ export class SfuMedia {
     await Promise.all([...senders].map(([role, { sender }]) => {
       if (role === 'screenAudio') return configureScreenAudio(sender)
       if (role === 'camera') {
-        return tuneSfuCamera(sender, this.settings, this.presenting).catch(() => {})
+        return tuneSfuCamera(sender, this.settings, this.presenting, this.demandedRid, this.demandedPinned).catch(() => {})
       }
       return tuneSender(sender, role, this.presenting, this.settings, rate.fps,
         role === 'screen' ? bitrates[role] : undefined)
@@ -548,6 +574,36 @@ export class SfuMedia {
     this.change(views, this.retries >= 2, localStats)
   }
 
+  private applyCameraDemand(rid: CameraRid, pinned = false) {
+    const effectivePinned = pinned && rid === 'a'
+    const nextRank = cameraDemandRank(rid, effectivePinned)
+    const currentRank = cameraDemandRank(this.demandedRid, this.demandedPinned)
+    if (nextRank <= currentRank) {
+      clearTimeout(this.downgradeTimer)
+      this.downgradeTimer = undefined
+      this.pendingDowngrade = undefined
+      if (rid === this.demandedRid && effectivePinned === this.demandedPinned) return
+      this.demandedRid = rid
+      this.demandedPinned = effectivePinned
+      const camera = this.senders.inputs?.senders.get('camera')?.sender
+      if (camera) void tuneSfuCamera(camera, this.settings, this.presenting, this.demandedRid, this.demandedPinned).catch(() => {})
+      return
+    }
+    if (this.pendingDowngrade?.rid === rid && this.pendingDowngrade.pinned === effectivePinned &&
+        this.downgradeTimer !== undefined) return
+    clearTimeout(this.downgradeTimer)
+    this.pendingDowngrade = { rid, pinned: effectivePinned }
+    this.downgradeTimer = setTimeout(() => {
+      this.downgradeTimer = undefined
+      this.pendingDowngrade = undefined
+      if (this.closed || (this.demandedRid === rid && this.demandedPinned === effectivePinned)) return
+      this.demandedRid = rid
+      this.demandedPinned = effectivePinned
+      const camera = this.senders.inputs?.senders.get('camera')?.sender
+      if (camera) void tuneSfuCamera(camera, this.settings, this.presenting, this.demandedRid, this.demandedPinned).catch(() => {})
+    }, 3_000)
+  }
+
   private dropAll() { return Promise.all((['inputs', 'screen', 'receive'] as const).map(channel => this.drop(channel))) }
 
   private async drop(channel: SfuChannel) {
@@ -580,16 +636,22 @@ export class SfuMedia {
 
 class SimulcastUnavailable extends Error {}
 
-export function selectSubscriptions(publications: readonly Publication[], roster: readonly string[], layout?: CameraLayout): Subscription[] {
+export function selectSubscriptions(
+  publications: readonly Publication[],
+  roster: readonly string[],
+  layout?: CameraLayout,
+  pinnedUids?: readonly string[],
+): Subscription[] {
   return publications.flatMap(publication => {
     if (!roster.includes(publication.uid)) return []
     if (publication.role !== 'camera') return [publication]
     const desired = layout ? (Object.hasOwn(layout, publication.uid) ? layout[publication.uid] : undefined) : 'a'
     if (!desired) return []
+    const pinned = Boolean(pinnedUids?.includes(publication.uid) && desired === 'a')
     const { rids } = publication
-    if (!rids?.length) return [publication]
+    if (!rids?.length) return [{ ...publication, ...(pinned && { pinned: true }) }]
     const preferredRid = cameraRids.slice(cameraRids.indexOf(desired)).find(rid => rids.includes(rid)) ?? rids.at(-1)
-    return [{ ...publication, preferredRid }]
+    return [{ ...publication, preferredRid, ...(pinned && { pinned: true }) }]
   })
 }
 

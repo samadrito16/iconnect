@@ -48,6 +48,7 @@ export class CallSession {
   private peers = new Map<string, Peer>()
   private sfu?: SfuMedia
   private cameraLayout?: CameraLayout
+  private pinnedCameraUids: string[] = []
   private sfuRelay?: RelayCredentials
   private messageIds = new Set<string>()
   private receivedIds = new Map<string, number>()
@@ -237,7 +238,7 @@ export class CallSession {
         })
         this.sfu = media
         this.sfuRelay = relay
-        if (this.cameraLayout) media.setCameraLayout(this.cameraLayout)
+        if (this.cameraLayout) media.setCameraLayout(this.cameraLayout, this.pinnedCameraUids)
         media.setTracks(this.outgoing())
         media.start()
       }
@@ -313,9 +314,10 @@ export class CallSession {
     return true
   }
 
-  setCameraLayout(layout: CameraLayout) {
+  setCameraLayout(layout: CameraLayout, pinnedUids: readonly string[] = []) {
     this.cameraLayout = layout
-    this.sfu?.setCameraLayout(layout)
+    this.pinnedCameraUids = [...pinnedUids]
+    this.sfu?.setCameraLayout(layout, pinnedUids)
   }
 
   retryDelivery(id: string) { this.delivery.retry(id) }
