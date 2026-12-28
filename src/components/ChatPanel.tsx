@@ -232,14 +232,12 @@ const ChatBubble = memo(function ChatBubble({ message, color, onPreviewImage, on
       </p> : <div className="chat-attachment-time">
         <time className="chat-time" dateTime={new Date(message.sentAt).toISOString()}>{formatChatTime(message.sentAt)}</time>
       </div>}
-      {delivery && <div className="chat-delivery">
+      {delivery && delivery.state !== 'delivered' && <div className="chat-delivery">
         {delivery.state === 'sending' && delivery.progress !== undefined &&
           <progress value={delivery.progress} max={100} aria-label="File upload progress" />}
         <span aria-live="polite">{delivery.state === 'sending' ? 'Sending' :
-          delivery.state === 'delivered' ? 'Delivered' :
           delivery.state === 'partial' ? 'Partially delivered' :
           delivery.total === 0 ? 'No recipients' : 'Delivery failed'}
-          {delivery.total > 0 && ` · ${delivery.received}/${delivery.total}`}
         </span>
         {delivery.retryable && <button type="button" className="button secondary" onClick={() => onRetry(message.id)}>
           Retry
