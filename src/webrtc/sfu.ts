@@ -249,7 +249,15 @@ export class SfuMedia {
     if (this.closed || this.connectingSocket || this.socketTimer !== undefined ||
         this.socket?.readyState === WebSocket.OPEN || this.socket?.readyState === WebSocket.CONNECTING) return
     this.connectingSocket = true
-    void this.room.getToken().then(token => {
+    let pendingToken: Promise<string>
+    try {
+      pendingToken = this.room.getToken()
+    } catch {
+      this.connectingSocket = false
+      this.scheduleSocketRetry()
+      return
+    }
+    void pendingToken.then(token => {
       if (this.closed || !this.room.seat) return
       const url = new URL(this.endpoint)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'

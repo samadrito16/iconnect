@@ -31,6 +31,13 @@ export interface Env {
 
 const dependencies = { verifyUser, checkSeat, readMediaRoom, issueCloudflareCredentials, issueStaticCredentials, fetchLinkPreview }
 
+function encodeContextHeader(value: object) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
 export async function handle(request: Request, env: Env, deps = dependencies) {
   const headers = new Headers({
     'Cache-Control': 'no-store',
@@ -78,9 +85,12 @@ export async function handle(request: Request, env: Env, deps = dependencies) {
       if (member?.uid !== uid || member.mediaTransport !== 'sfu') return reply(403, { error: 'Media room membership required' })
       const object = env.SFU_ROOM.get(env.SFU_ROOM.idFromName(room))
       const result = await object.fetch(new Request('https://iconnect.internal/room', {
-        method: 'POST',
-        headers: { Upgrade: 'websocket' },
-        body: JSON.stringify({ uid, seat, roster, presenter, client, protocol, request: { action: 'list' } }),
+        method: 'GET',
+        headers: {
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': protocol,
+          'X-Sfu-Context': encodeContextHeader({ uid, seat, roster, presenter, client, request: { action: 'list' } }),
+        },
       }))
       return result
     } catch {

@@ -58,6 +58,13 @@ function validSdp(sdp: unknown): sdp is string {
   return typeof sdp === 'string' && sdp.startsWith('v=0') && sdp.length <= 45_000
 }
 
+function decodeContextHeader(encoded: string): Context {
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return JSON.parse(new TextDecoder().decode(bytes)) as Context
+}
+
 export function parseSfuRequest(input: unknown): SfuRequest | undefined {
   if (!input || typeof input !== 'object') return
   const data = input as Record<string, unknown>
@@ -120,7 +127,9 @@ export class SfuRoom {
 
   async fetch(request: Request) {
     if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
-      const context = await request.json() as Context
+      const encodedContext = request.headers.get('X-Sfu-Context')
+      const context = encodedContext ? decodeContextHeader(encodedContext) : await request.json() as Context
+      const protocol = context.protocol ?? request.headers.get('Sec-WebSocket-Protocol') ?? undefined
       const websocketPair = (globalThis as typeof globalThis & {
         WebSocketPair: new () => { 0: SfuSocket; 1: SfuSocket }
       }).WebSocketPair
@@ -154,7 +163,7 @@ export class SfuRoom {
         const initialDemand = this.demandMap(snapshot.members)[attachment.uid]
         this.sendPublications(server, snapshot.publications, initialDemand)
       })
-      const headers = context.protocol ? { 'Sec-WebSocket-Protocol': context.protocol } : undefined
+      const headers = protocol ? { 'Sec-WebSocket-Protocol': protocol } : undefined
       return new Response(null, { status: 101, headers, webSocket: pair[0] } as ResponseInit)
     }
     const context = await request.json() as Context

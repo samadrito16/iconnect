@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { issueCloudflareCredentials } from '../src/credentials'
 import { encodeTargetedChunk } from '../../src/webrtc/deliveryProtocol'
+import { handle } from '../src/index'
 import { SfuRoom, parseSfuRequest } from '../src/sfu'
 import { TeamCodeDirectory } from '../src/teamCodes'
 import { seats, type Roster, type Seat } from '../../src/room'
@@ -710,4 +711,118 @@ it('pushes camera-demand tier updates to publishers when subscribers change simu
   }))
   expect(JSON.parse(sockets[0].sent.at(-1)!)).toEqual({ type: 'camera-demand', rid: 'c', pinned: false })
   expect(parseSfuRequest({ action: 'subscribe', connection: id, ids: [camId], pinned: ['not-subscribed'] })).toBeUndefined()
+})
+
+it('completes WebSocket upgrades from handle() without a request body and relays chat and receipts', async () => {
+  const state = new Map<string, unknown>()
+  const sockets: Array<{
+    sent: Array<string | ArrayBuffer>
+    attachment?: unknown
+    serializeAttachment(v: unknown): void
+    deserializeAttachment(): unknown
+    send(v: string | ArrayBuffer): void
+    addEventListener(): void
+  }> = []
+  const makeWs = () => ({
+    sent: [] as Array<string | ArrayBuffer>,
+    attachment: undefined as unknown,
+    serializeAttachment(v: unknown) { this.attachment = structuredClone(v) },
+    deserializeAttachment() { return this.attachment },
+    send(v: string | ArrayBuffer) { this.sent.push(v) },
+    addEventListener() {},
+  })
+  vi.stubGlobal('WebSocketPair', class {
+    0 = {}
+    1 = makeWs()
+  })
+  const origResponse = globalThis.Response
+  vi.stubGlobal('Response', class extends origResponse {
+    constructor(body: BodyInit | null, init?: ResponseInit) {
+      super(body, init?.status === 101 ? { ...init, status: 200 } : init)
+    }
+  })
+  const room = new SfuRoom({
+    storage: {
+      get: async <T>(key: string) => structuredClone(state.get(key)) as T,
+      put: async <T>(key: string, value: T) => { state.set(key, structuredClone(value)) },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+    },
+    acceptWebSocket(ws) { sockets.push(ws as never) },
+    getWebSockets() { return sockets as never },
+  }, env)
+  const roster: Roster = {
+    1: { uid: 'sam', name: 'sam 🙂', mic: true, camera: false, mediaTransport: 'sfu' },
+    2: { uid: 'alex', name: 'Alex — 서울', mic: true, camera: false, mediaTransport: 'sfu' },
+    3: { uid: 'bryn', name: 'Bryn', mic: true, camera: false, mediaTransport: 'sfu' },
+  }
+  const allow = { limit: async () => ({ success: true }) }
+  const deps = {
+    verifyUser: async (token: string) => token.split('.')[0],
+    checkSeat: async () => true,
+    readMediaRoom: async () => ({ roster, presenter: undefined }),
+    issueCloudflareCredentials: async () => ({ iceServers: [], expiresAt: Date.now() + 60_000 }),
+    issueStaticCredentials: () => ({ iceServers: [], expiresAt: Date.now() + 60_000 }),
+    fetchLinkPreview: async () => undefined,
+  }
+  const workerEnv = {
+    APP_ORIGIN: 'https://samadrito16.github.io',
+    FIREBASE_PROJECT_ID: 'demo',
+    FIREBASE_DATABASE_URL: 'https://demo.firebaseio.com',
+    SFU_APP_ID: 'app',
+    SFU_APP_SECRET: 'secret',
+    SOURCE_LIMIT: allow,
+    MEMBER_LIMIT: allow,
+    SFU_ROOM: {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: (req: Request) => room.fetch(req) }),
+    },
+  }
+  for (const [uid, seat] of [['sam', '1'], ['alex', '2'], ['bryn', '3']] as const) {
+    const token = `${uid}.${'a'.repeat(30)}`
+    const response = await handle(new Request(
+      `https://worker.example/sfu?room=${id}&seat=${seat}&client=${seat.repeat(32)}`,
+      {
+        method: 'GET',
+        headers: {
+          Origin: 'https://samadrito16.github.io',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': token,
+        },
+      },
+    ), workerEnv, deps)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Sec-WebSocket-Protocol')).toBe(token)
+  }
+  expect(sockets).toHaveLength(3)
+  expect(JSON.parse(String(sockets[0].sent[0]))).toEqual({
+    type: 'publications',
+    publications: [],
+    delivery: true,
+  })
+
+  await room.webSocketMessage(sockets[0] as never, JSON.stringify({
+    type: 'chat',
+    payload: '{"id":"msg-1","text":"hello","sentAt":1700000000000}',
+    to: ['alex', 'bryn'],
+  }))
+  expect(JSON.parse(String(sockets[1].sent.at(-1)))).toEqual({
+    type: 'chat',
+    from: 'sam',
+    payload: '{"id":"msg-1","text":"hello","sentAt":1700000000000}',
+    receipt: true,
+  })
+  expect(JSON.parse(String(sockets[2].sent.at(-1)))).toEqual({
+    type: 'chat',
+    from: 'sam',
+    payload: '{"id":"msg-1","text":"hello","sentAt":1700000000000}',
+    receipt: true,
+  })
+
+  await room.webSocketMessage(sockets[1] as never, JSON.stringify({ type: 'receipt', payload: 'msg-1', to: ['sam'] }))
+  await room.webSocketMessage(sockets[2] as never, JSON.stringify({ type: 'receipt', payload: 'msg-1', to: ['sam'] }))
+  expect(sockets[0].sent.slice(-2).map(frame => JSON.parse(String(frame)))).toEqual([
+    { type: 'receipt', from: 'alex', payload: 'msg-1', receipt: true },
+    { type: 'receipt', from: 'bryn', payload: 'msg-1', receipt: true },
+  ])
 })

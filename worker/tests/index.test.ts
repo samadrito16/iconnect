@@ -195,7 +195,15 @@ it('routes team-code issuance and resolution through the authenticated directory
 
 it('enforces auth, membership, and rate limits on /sfu WebSocket upgrades', async () => {
   const deps = stubs()
-  const fetch = vi.fn(async () => new Response(null, { status: 200 }))
+  deps.readMediaRoom.mockResolvedValue({
+    roster: { '1': { uid: 'member', name: 'Sam 🙂', camera: true, mic: true, mediaTransport: 'sfu' as const } },
+    presenter: undefined,
+  })
+  const forwarded: Request[] = []
+  const fetch = vi.fn(async (req: Request) => {
+    forwarded.push(req)
+    return new Response(null, { status: 200 })
+  })
   const configured = {
     ...env,
     SFU_APP_ID: 'app',
@@ -221,6 +229,11 @@ it('enforces auth, membership, and rate limits on /sfu WebSocket upgrades', asyn
   expect((await handle(wsReq(), configured, deps)).status).toBe(403)
   expect((await handle(wsReq(), configured, deps)).status).toBe(200)
   expect(fetch).toHaveBeenCalledTimes(1)
+  expect(forwarded[0].method).toBe('GET')
+  expect(forwarded[0].body).toBeNull()
+  expect(forwarded[0].headers.get('Upgrade')).toBe('websocket')
+  expect(forwarded[0].headers.get('Sec-WebSocket-Protocol')).toBe('a'.repeat(40))
+  expect(forwarded[0].headers.get('X-Sfu-Context')).toBeTruthy()
 })
 
 it('serves /link-preview for authenticated room members and blocks private/non-HTTP URLs', async () => {
