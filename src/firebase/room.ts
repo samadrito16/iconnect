@@ -1,29 +1,38 @@
 import { signInAnonymously } from 'firebase/auth'
-import { emulator } from '../config'
 import {
   get, onDisconnect, onValue, ref, remove, set, update,
   type DatabaseReference, type OnDisconnect,
 } from 'firebase/database'
-import { newRoom, newTeamCode, seats, validRoom, validTeamCode, type Member, type Presenter, type Roster, type Seat } from '../room'
+import { newRoom, seats, validRoom, validTeamCode, type Member, type Presenter, type Roster, type Seat } from '../room'
+import { emulator, teamCodeEndpoint } from '../config'
 import { openFirebase } from './client'
 
 export async function resolveTeamCode(code: string): Promise<string | undefined> {
-  if (!validTeamCode(code)) return undefined
+  if (!validTeamCode(code) || !teamCodeEndpoint) return undefined
   const service = openFirebase()
   try {
     await signInAnonymously(service.auth)
-    const entry = (await get(ref(service.db, `teamCodes/${code}`))).val() as { room?: unknown } | null
-    if (!entry || !validRoom(entry.room)) return undefined
-    const roster = (await get(ref(service.db, `rooms/${entry.room}/seats`))).val() as Roster | null
+    const token = await service.auth.currentUser?.getIdToken()
+    if (!token) return undefined
+    const response = await fetch(teamCodeEndpoint, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resolve', code }),
+    })
+    if (!response.ok) return undefined
+    const data = await response.json() as { room?: unknown }
+    if (!validRoom(data.room)) return undefined
+    const roster = (await get(ref(service.db, `rooms/${data.room}/seats`))).val() as Roster | null
     const occupied = Boolean(roster && seats.some(seat => Boolean(roster[seat])))
-    return occupied ? entry.room : undefined
+    return occupied ? data.room : undefined
   } finally {
     service.close()
   }
 }
 
 export class RoomFull extends Error {
-  constructor() { super('This room has four participants. Try again when a place opens.') }
+  constructor() { super('This room is full. Try again when a place opens.') }
 }
 
 export class PresenterBusy extends Error {
@@ -109,26 +118,21 @@ export class RoomConnection {
   }
 
   async ensureTeamCode(): Promise<string | undefined> {
-    if (!this.seat || this.leaving) return undefined
+    if (!this.seat || this.leaving || !teamCodeEndpoint) return undefined
     const existing = (await get(this.at('teamCode'))).val()
-    if (validTeamCode(existing)) {
-      const entry = (await get(ref(this.service.db, `teamCodes/${existing}`))).val() as { room?: unknown } | null
-      if (entry?.room === this.roomId) return existing
-    }
-    for (let attempt = 0; attempt < 20; attempt++) {
-      this.ensureOpen()
-      const code = newTeamCode()
-      try {
-        await set(ref(this.service.db, `teamCodes/${code}`), { room: this.roomId, uid: this.uid })
-        this.ensureOpen()
-        await set(this.at('teamCode'), code)
-        return code
-      } catch (error) {
-        if (String(error).includes('PERMISSION_DENIED')) continue
-        throw error
-      }
-    }
-    return undefined
+    if (validTeamCode(existing)) return existing
+    const token = await this.getToken()
+    const response = await fetch(teamCodeEndpoint, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5_000),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'issue', room: this.roomId, seat: this.seat, uid: this.uid }),
+    })
+    if (!response.ok) return undefined
+    const data = await response.json() as { code?: unknown }
+    if (!validTeamCode(data.code)) return undefined
+    await set(this.at('teamCode'), data.code)
+    return data.code
   }
 
   updateMedia(status: Pick<Member, 'camera' | 'mic'>) {
@@ -194,12 +198,22 @@ export class RoomConnection {
       const code = codeSnap.val()
       const others = Boolean(roster && seats.some(seat => seat !== this.seat && Boolean(roster[seat])))
       if (others || !validTeamCode(code)) return
-      const codeRef = ref(this.service.db, `teamCodes/${code}`)
-      const entry = (await get(codeRef)).val() as { room?: unknown } | null
-      await Promise.allSettled([
-        entry?.room === this.roomId ? remove(codeRef) : Promise.resolve(),
-        remove(this.at('teamCode')),
-      ])
+      if (teamCodeEndpoint) {
+        try {
+          const token = await this.service.auth.currentUser?.getIdToken()
+          if (token) {
+            await fetch(teamCodeEndpoint, {
+              method: 'POST',
+              signal: AbortSignal.timeout(5_000),
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'release', room: this.roomId, seat: this.seat }),
+            })
+          }
+        } catch {
+          // Team-code cleanup is best-effort; stale entries expire in the directory.
+        }
+      }
+      await Promise.allSettled([remove(this.at('teamCode'))])
     } catch {
       // Best-effort cleanup; stale codes are also reclaimable by security rules.
     }

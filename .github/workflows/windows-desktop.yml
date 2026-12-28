@@ -25,6 +25,11 @@ jobs:
         run: node desktop/read-public-config.mjs
         env:
           ICONNECT_TURN_ENDPOINT: ${{ vars.VITE_TURN_ENDPOINT || 'https://iconnect-turn.samadrito16-iconnect.workers.dev/turn-credentials' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_DATABASE_URL: ${{ vars.VITE_FIREBASE_DATABASE_URL }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
       - name: Build renderer
         run: npm --prefix desktop run build:renderer
       - name: Package Windows x64

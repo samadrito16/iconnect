@@ -4,9 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
   "durable_objects": {
-    "bindings": [{ "name": "SFU_ROOM", "class_name": "SfuRoom" }]
+    "bindings": [
+      { "name": "SFU_ROOM", "class_name": "SfuRoom" },
+      { "name": "TEAM_CODE_ROOM", "class_name": "TeamCodeDirectory" }
+    ]
   },
-  "migrations": [{ "tag": "sfu-v1", "new_sqlite_classes": ["SfuRoom"] }],
+  "migrations": [
+    { "tag": "sfu-v1", "new_sqlite_classes": ["SfuRoom"] },
+    { "tag": "team-codes-v2", "new_sqlite_classes": ["TeamCodeDirectory"] }
+  ],
   "vars": {
     "APP_ORIGIN": "https://samadrito16.github.io",
     "ADDITIONAL_APP_ORIGIN": "https://iconnect-c247b.web.app",

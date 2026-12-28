@@ -78,6 +78,12 @@ export function Avatar({ name, speaking = false }: { name: string; speaking?: bo
   </span>
 }
 
+export function RoomAudio({ tracks }: { tracks: Array<{ uid: string; name: string; track: MediaStreamTrack }> }) {
+  return <div className="room-audio">
+    {tracks.map(({ uid, name, track }) => <RemoteAudio key={uid} track={track} label={`${name} audio`} />)}
+  </div>
+}
+
 export function CameraTile({
   name, track, camera, mic, audio, local, status, retry, pinned, onPin, getAudioContext, tileColor = 'sky', viewTransitionName,
 }: {
@@ -98,7 +104,6 @@ export function CameraTile({
     <div className={`tile-frame${track ? '' : ' tile-off'}`}>
       <Avatar name={name} speaking={speaking} />
       {track && <VideoFeed track={track} label={`${name} camera`} mirror={local} />}
-      {audio && !local && <RemoteAudio track={audio} label={`${name} audio`} />}
       {status && status !== 'Connected' && <div className="tile-status">
         {status === 'Unavailable' && retry ?
           <button onClick={retry}>Retry connection</button> : <span>{status}</span>}

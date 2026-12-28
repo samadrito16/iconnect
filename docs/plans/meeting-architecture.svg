@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="602" viewBox="0 0 1120 602" role="img" aria-labelledby="title description">
+  <title id="title">How iConnect would admit a guest and deliver a call</title>
+  <desc id="description">Firebase authenticates guests and account holders. The Worker verifies their requests. A room coordinator manages waiting and assigns up to twelve places, including the host. Only admitted browsers can open media with Cloudflare Realtime. Video can adapt independently of speech.</desc>
+  <defs>
+    <marker id="inkArrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto-start-reverse"><path d="M1 1L7 4.5L1 8" fill="none" stroke="#336592" stroke-width="1.6" stroke-linejoin="round"/></marker>
+    <marker id="greenArrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto-start-reverse"><path d="M1 1L7 4.5L1 8" fill="none" stroke="#087562" stroke-width="1.6" stroke-linejoin="round"/></marker>
+    <style>
+      text { font-family:Arial,Helvetica,sans-serif;fill:#17314b }
+      .heading { font-size:27px;font-weight:700;letter-spacing:-.35px }
+      .section { font-size:14px;font-weight:700;letter-spacing:1.7px;fill:#446481 }
+      .label { font-weight:700;font-size:21px }
+      .detail { font-size:17px;fill:#314e68 }
+      .hint { font-size:16px;fill:#275378;font-weight:700 }
+      .media { fill:#056151 }
+      .way { stroke:#336592;stroke-width:2.1;fill:none;marker-end:url(#inkArrow) }
+      .twoway { marker-start:url(#inkArrow) }
+    </style>
+  </defs>
+  <rect width="1120" height="602" rx="22" fill="#f4f8fc"/>
+  <text class="section" x="34" y="39">iCONNECT   /   PROPOSED WEB ARCHITECTURE</text>
+  <text class="heading" x="34" y="79">Who can enter, and how the call reaches them</text>
+  <rect x="32" y="114" width="268" height="131" rx="15" fill="#fff" stroke="#b5cde1"/>
+  <text class="label" x="53" y="148">Firebase</text>
+  <text class="detail" x="53" y="178">Guest or account identity</text>
+  <text class="detail" x="53" y="203">Saved preferences and</text>
+  <text class="detail" x="53" y="225">reusable room settings</text>
+  <rect x="416" y="114" width="276" height="131" rx="15" fill="#e6f1ff" stroke="#82afd9"/>
+  <text class="label" x="437" y="148">Cloudflare Worker</text>
+  <text class="detail" x="437" y="178">Verify identity and invite.</text>
+  <text class="detail" x="437" y="203">Apply limits and route</text>
+  <text class="detail" x="437" y="225">each request to its room.</text>
+  <rect x="806" y="114" width="282" height="274" rx="15" fill="#e6f1ff" stroke="#82afd9"/>
+  <text class="label" x="827" y="148">Room coordinator</text>
+  <text class="detail" x="827" y="178">One Durable Object checks</text>
+  <text class="detail" x="827" y="202">host policy and capacity.</text>
+  <rect x="825" y="220" width="244" height="70" rx="10" fill="#fff8e8"/>
+  <text x="839" y="246" class="hint" style="fill:#82520d">Waiting for approval</text>
+  <text x="839" y="271" class="detail">No seat or media access</text>
+  <rect x="825" y="300" width="244" height="70" rx="10" fill="#d3f2e8"/>
+  <text x="839" y="326" class="hint media">Admitted</text>
+  <text x="839" y="351" class="detail">12 seats including host</text>
+  <path class="way twoway" d="M305 179H411"/>
+  <text class="hint" text-anchor="middle" x="358" y="164">Defaults</text>
+  <path class="way twoway" d="M697 179H801"/>
+  <text class="hint" text-anchor="middle" x="749" y="164">Policy</text>
+  <rect x="32" y="395" width="430" height="168" rx="15" fill="#fff" stroke="#b5cde1"/>
+  <text class="label" x="54" y="433">Participant’s browser</text>
+  <text class="detail" x="54" y="466">Keep speech playing across layout changes.</text>
+  <text class="detail" x="54" y="494">Choose Focus or gallery locally.</text>
+  <text class="detail" x="54" y="522">Request video suited to this device.</text>
+  <path class="way twoway" d="M144 250V390"/>
+  <text class="hint" x="157" y="309">Sign in</text>
+  <text class="detail" x="157" y="333">or join as a guest</text>
+  <path class="way twoway" d="M388 390V306H511V250"/>
+  <text class="hint" x="403" y="334">Join requests</text>
+  <text class="hint" x="403" y="357">and room updates</text>
+  <rect x="736" y="445" width="352" height="118" rx="15" fill="#dcf4ec" stroke="#6fbba8"/>
+  <text class="label media" x="758" y="481">Cloudflare Realtime SFU</text>
+  <text class="detail" x="758" y="512">Forward audio, screen and camera</text>
+  <text class="detail" x="758" y="536">streams to each admitted viewer.</text>
+  <path class="way" d="M948 390V440"/>
+  <text class="hint" x="935" y="421" text-anchor="end">Authorized media setup</text>
+  <path d="M468 501H730" fill="none" stroke="#087562" stroke-width="2.6" marker-start="url(#greenArrow)" marker-end="url(#greenArrow)"/>
+  <text class="hint media" text-anchor="middle" x="599" y="485">Live WebRTC media</text>
+  <text class="detail media" text-anchor="middle" x="599" y="528">TURN relay when needed</text>
+</svg>

@@ -4,7 +4,7 @@ import { newRoom } from '../room'
 import type { CallSettings } from '../settings'
 import { withStun, type RelayCredentials } from './ice'
 import type { MediaTracks, PeerView } from './peer'
-import { codecPreferenceFor, initialScreenRate, preferVideoCodecs, tuneSender, videoBitrates } from './quality'
+import { codecPreferenceFor, initialScreenRate, preferVideoCodecs, sfuCameraBudget, tuneSender, videoBitrates } from './quality'
 import { configureScreenAudio, preferScreenAudio } from './screenAudio'
 import { rolesForChannel, type Publication, type PublicationRole, type SfuChannel, type SfuRequest } from './sfuProtocol'
 import { readStats, type ConnectionStats, type Counter } from './stats'
@@ -32,10 +32,17 @@ export class SfuMedia {
   private iceSignature?: string
   private checkIceAt = 0
   private endpoint: string
+  private socket?: WebSocket
+  private socketTimer?: ReturnType<typeof setTimeout>
+  private authTimer?: ReturnType<typeof setInterval>
+  private statsTimer?: ReturnType<typeof setInterval>
+  private pendingChats: string[] = []
 
   constructor(
     private room: RoomConnection, private relay: RelayCredentials, private settings: CallSettings,
-    private change: (views: Record<string, PeerView>, retrying: boolean) => void,
+    private change: (views: Record<string, PeerView>, retrying: boolean, localStats: ConnectionStats) => void,
+    private onChat?: (fromUid: string, raw: string) => void,
+    private onMedia?: (fromUid: string, data: string | ArrayBuffer) => void,
   ) {
     if (!turnEndpoint) throw new Error('This room requires a configured Cloudflare Worker.')
     this.endpoint = new URL('/sfu', turnEndpoint).href
@@ -68,16 +75,74 @@ export class SfuMedia {
     this.wake()
   }
 
-  start() { this.wake() }
+  start() {
+    this.openSocket()
+    this.statsTimer = setInterval(() => {
+      if (!this.closed && !this.busy) void this.publishViews().catch(() => {})
+    }, 2_000)
+    this.wake()
+  }
 
   close() {
     if (this.closed) return
     this.closed = true
     clearTimeout(this.timer)
+    clearTimeout(this.socketTimer)
+    if (this.authTimer) clearInterval(this.authTimer)
+    if (this.statsTimer) clearInterval(this.statsTimer)
+    this.pendingChats = []
+    this.socket?.close()
+    this.socket = undefined
     this.controller.abort()
     for (const sender of Object.values(this.senders)) sender.pc.close()
     this.receiver?.pc.close()
     void this.request({ action: 'leave' }, true).catch(() => {})
+  }
+
+  sendChat(raw: string): boolean {
+    if (this.closed) return false
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      if (this.pendingChats.length < 20) {
+        this.pendingChats.push(raw)
+        this.openSocket()
+        return true
+      }
+      return false
+    }
+    try {
+      this.socket.send(JSON.stringify({ type: 'chat', payload: raw }))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async sendMedia(data: string | ArrayBuffer): Promise<boolean> {
+    if (this.closed) return false
+    const socket = await this.waitForOpenSocket()
+    if (!socket || this.closed) return false
+    while (socket.bufferedAmount > 512 * 1024) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+      if (this.closed || this.socket !== socket || socket.readyState !== WebSocket.OPEN) return false
+    }
+    try {
+      if (typeof data === 'string') socket.send(JSON.stringify({ type: 'media-control', payload: data }))
+      else socket.send(data)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async waitForOpenSocket() {
+    if (this.socket?.readyState === WebSocket.OPEN) return this.socket
+    if (!this.socket && !this.closed) this.openSocket()
+    for (let i = 0; i < 40; i++) {
+      if (this.closed) return undefined
+      if (this.socket?.readyState === WebSocket.OPEN) return this.socket
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return this.socket?.readyState === WebSocket.OPEN ? this.socket : undefined
   }
 
   private wake() {
@@ -117,11 +182,77 @@ export class SfuMedia {
     } finally {
       this.busy = false
       if (!this.closed) {
-        const delay = this.wakeAgain && !this.retries ? 0 : Math.min(15_000, 3000 * Math.max(1, this.retries))
+        const fallback = this.socket?.readyState === WebSocket.OPEN ? 15_000 : 3_000
+        const delay = this.wakeAgain && !this.retries ? 0 : Math.min(15_000, fallback * Math.max(1, this.retries))
         this.wakeAgain = false
         this.timer = setTimeout(() => { void this.tick() }, delay)
       }
     }
+  }
+
+  private openSocket() {
+    if (this.closed || this.socket?.readyState === WebSocket.OPEN || this.socket?.readyState === WebSocket.CONNECTING) return
+    void this.room.getToken().then(token => {
+      if (this.closed || !this.room.seat) return
+      const url = new URL(this.endpoint)
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+      url.searchParams.set('room', this.room.roomId)
+      url.searchParams.set('seat', this.room.seat)
+      url.searchParams.set('client', this.client)
+      const socket = new WebSocket(url, [token])
+      socket.binaryType = 'arraybuffer'
+      this.socket = socket
+      socket.onopen = () => {
+        if (this.closed || this.socket !== socket) return
+        for (const raw of this.pendingChats.splice(0)) {
+          try { socket.send(JSON.stringify({ type: 'chat', payload: raw })) } catch { break }
+        }
+      }
+      socket.onmessage = event => {
+        if (event.data instanceof ArrayBuffer) {
+          const bytes = new Uint8Array(event.data)
+          if (bytes.byteLength < 2) return
+          const uidLen = bytes[0]
+          if (uidLen === 0 || 1 + uidLen >= bytes.byteLength) return
+          const fromUid = new TextDecoder().decode(bytes.subarray(1, 1 + uidLen))
+          this.onMedia?.(fromUid, bytes.slice(1 + uidLen).buffer)
+          return
+        }
+        if (typeof event.data !== 'string') return
+        try {
+          const frame = JSON.parse(event.data) as { type?: unknown; from?: unknown; payload?: unknown }
+          if (frame.type === 'publications') this.wake()
+          else if (frame.type === 'chat' && typeof frame.from === 'string' && typeof frame.payload === 'string') {
+            this.onChat?.(frame.from, frame.payload)
+          } else if (frame.type === 'media-control' && typeof frame.from === 'string' && typeof frame.payload === 'string') {
+            this.onMedia?.(frame.from, frame.payload)
+          }
+        } catch {
+          // Ignore malformed non-control frames.
+        }
+      }
+      socket.onclose = () => {
+        if (this.socket === socket) this.socket = undefined
+        if (!this.closed) {
+          clearTimeout(this.socketTimer)
+          this.socketTimer = setTimeout(() => this.openSocket(), 5_000)
+        }
+      }
+      socket.onerror = () => socket.close()
+      if (!this.authTimer) {
+        this.authTimer = setInterval(() => {
+          if (this.closed) return
+          this.socket?.close()
+          this.socket = undefined
+          this.openSocket()
+        }, 45 * 60 * 1000)
+      }
+    }).catch(() => {
+      if (!this.closed) {
+        clearTimeout(this.socketTimer)
+        this.socketTimer = setTimeout(() => this.openSocket(), 5_000)
+      }
+    })
   }
 
   private async iceServers() {
@@ -170,9 +301,12 @@ export class SfuMedia {
         const track = this.tracks[role]
         if (!track || track.readyState !== 'live') throw new Error('Capture changed.')
         const video = role === 'camera' || role === 'screen'
+        const maxBitrate = role === 'camera'
+          ? sfuCameraBudget(this.settings, this.roster.length, this.presenting, track).maxBitrate
+          : bitrates[role as 'camera' | 'screen']
         const transceiver = next.pc.addTransceiver(track, {
           direction: 'sendonly',
-          ...(video ? { sendEncodings: [{ maxBitrate: bitrates[role] }] } : {}),
+          ...(video ? { sendEncodings: [{ maxBitrate }] } : {}),
         })
         if (video) preferVideoCodecs(transceiver, codecPreferenceFor(this.settings.videoCodec, role, this.settings.screenPriority))
         next.senders.set(role, transceiver)
@@ -201,16 +335,21 @@ export class SfuMedia {
     const same = previous?.tracks.length === wanted.length &&
       wanted.every(({ id }) => previous.tracks.some(track => track.id === id))
     if (previous && same && healthy(previous.pc)) return
-    if (previous) await this.drop('receive')
-    if (!wanted.length || this.closed) return
+    if (!wanted.length || this.closed) {
+      if (previous) await this.drop('receive')
+      return
+    }
+    if (previous && !healthy(previous.pc)) await this.drop('receive')
 
-    const next: Receiver = { ...this.createLink(ice), tracks: [] }
+    const reusing = Boolean(this.receiver && healthy(this.receiver.pc))
+    const next: Receiver = this.receiver && reusing ? this.receiver : { ...this.createLink(ice), tracks: [] }
     this.receiver = next
     try {
-      const { tracks, description } = await this.request<{ tracks: Incoming[]; description: RTCSessionDescriptionInit }>({
+      const { tracks, description } = await this.request<{ tracks: Incoming[]; description?: RTCSessionDescriptionInit }>({
         action: 'subscribe', connection: next.id, ids: wanted.map(({ id }) => id),
       })
       next.tracks = tracks
+      if (!description) return
       await next.pc.setRemoteDescription(description)
       const answer = await next.pc.createAnswer()
       const roles = Object.fromEntries(tracks.map(({ mid, role }) => [mid, role]))
@@ -241,10 +380,15 @@ export class SfuMedia {
   private async tune({ senders }: Sender) {
     const bitrates = videoBitrates(this.settings, 1, this.presenting)
     const rate = initialScreenRate(this.settings)
-    await Promise.all([...senders].map(([role, { sender }]) => role === 'screenAudio'
-      ? configureScreenAudio(sender)
-      : tuneSender(sender, role, this.presenting, this.settings, rate.fps,
-        role === 'camera' || role === 'screen' ? bitrates[role] : undefined)))
+    await Promise.all([...senders].map(([role, { sender }]) => {
+      if (role === 'screenAudio') return configureScreenAudio(sender)
+      if (role === 'camera') {
+        const budget = sfuCameraBudget(this.settings, this.roster.length, this.presenting, sender.track)
+        return tuneSender(sender, role, this.presenting, this.settings, rate.fps, budget.maxBitrate, budget.scale)
+      }
+      return tuneSender(sender, role, this.presenting, this.settings, rate.fps,
+        role === 'screen' ? bitrates[role] : undefined)
+    }))
   }
 
   private stats(link?: Link): Promise<ConnectionStats> {
@@ -255,13 +399,24 @@ export class SfuMedia {
     const receiver = this.receiver
     const [received, ...sent] = await Promise.all([this.stats(receiver), ...Object.values(this.senders).map(async sender => {
       const stats = await this.stats(sender)
-      return { ...stats, video: stats.video.map(video => ({
-        ...video, role: [...sender.senders].find(([, track]) => track.mid === video.mid)?.[0],
-      })) }
+      return { ...stats, video: stats.video.map(video => {
+        const match = [...sender.senders].find(([, track]) => track.mid === video.mid)
+        const role = match?.[0]
+        const encoding = role === 'screen' ? match?.[1].sender.getParameters().encodings?.[0] : undefined
+        return {
+          ...video,
+          role,
+          ...(encoding ? { sendSettings: {
+            maxFps: encoding.maxFramerate,
+            maxMbps: encoding.maxBitrate === undefined ? undefined : encoding.maxBitrate / 1_000_000,
+            scale: encoding.scaleResolutionDownBy,
+          } } : {}),
+        }
+      }) }
     })])
     if (this.closed) return
     const tracks = receiver?.pc.getTransceivers() ?? []
-    const views = Object.fromEntries(this.roster.map((uid, index): [string, PeerView] => {
+    const views = Object.fromEntries(this.roster.map((uid): [string, PeerView] => {
       const subscribed = receiver?.tracks.filter(track => track.uid === uid) ?? []
       const video = received.video.flatMap(stat => {
         const track = subscribed.find(item => item.mid === stat.mid)
@@ -280,11 +435,18 @@ export class SfuMedia {
           ...received, route,
           relayTransport: received.relayTransport ?? sent.find(stats => stats.relayTransport)?.relayTransport,
           availableMbps: sent.find(stats => stats.availableMbps !== undefined)?.availableMbps,
-          video: [...video, ...(index === 0 ? sent.flatMap(stats => stats.video) : [])],
+          video,
         },
       }]
     }))
-    this.change(views, this.retries >= 2)
+    const localStats: ConnectionStats = {
+      route: sent.find(stats => stats.route)?.route,
+      relayTransport: sent.find(stats => stats.relayTransport)?.relayTransport,
+      rtt: sent.find(stats => stats.rtt !== undefined)?.rtt,
+      availableMbps: sent.find(stats => stats.availableMbps !== undefined)?.availableMbps,
+      video: sent.flatMap(stats => stats.video),
+    }
+    this.change(views, this.retries >= 2, localStats)
   }
 
   private dropAll() { return Promise.all((['inputs', 'screen', 'receive'] as const).map(channel => this.drop(channel))) }

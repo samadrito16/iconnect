@@ -1465,7 +1465,7 @@ test('a presenter rejoins on browser online and resumes the original screen capt
   expect(resumedTrack).toEqual({ id: trackId, readyState: 'live' })
 })
 
-test('four seats survive concurrent joins and a tab closure opens a seat', async ({ browser, baseURL }) => {
+test('concurrent joins past four seats succeed and a tab closure updates the room cleanly', async ({ browser, baseURL }) => {
   const alex = await guest(browser, 'Alex', baseURL!)
   await connect(alex, 'Create room')
   const timer = alex.locator('.meeting-timer')
@@ -1505,7 +1505,7 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
   const dev = await guest(browser, 'Dev', alex.url())
   const em = await guest(browser, 'Em', alex.url())
   await Promise.all([dev, em].map(page => page.getByRole('button', { name: 'Join room' }).click()))
-  await expect(alex.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
+  await expect(alex.getByRole('heading', { name: '5 participants', exact: true })).toHaveText('5')
   const tileVisuals = await cameras.evaluateAll(articles => articles.map(article => {
     const frame = article.querySelector('.tile-frame')!
     const avatar = article.querySelector('.avatar')!
@@ -1516,30 +1516,22 @@ test('four seats survive concurrent joins and a tab closure opens a seat', async
     }
   }))
   expect(tileVisuals.every(tile => tile.isOff && tile.backdrop.includes('blur('))).toBe(true)
-  expect(new Set(tileVisuals.map(tile => tile.color)).size).toBe(4)
-  await expectRoomFits(4)
+  expect(new Set(tileVisuals.map(tile => tile.color)).size).toBe(5)
+  await expectRoomFits(5)
   const pinned = cameras.filter({ has: alex.getByRole('button', { name: 'Pin Bryn' }) })
   await pinned.getByRole('button', { name: 'Pin Bryn' }).click()
-  await expectRoomFits(4)
+  await expectRoomFits(5)
   await pinned.getByRole('button', { name: 'Unpin Bryn' }).click()
-  await expect.poll(async () => {
-    const full = await Promise.all([dev, em].map(page => page.getByText('This room has four participants.', { exact: false }).count()))
-    return full[0] + full[1]
-  }).toBe(1)
-  const rejected = await dev.getByRole('button', { name: 'Retry join' }).count() ? dev : em
-  const joined = rejected === dev ? em : dev
-  await expect(micControl(joined)).toBeEnabled()
-  for (const page of [alex, bryn, casey, joined]) {
-    await expect(page.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
+  for (const page of [alex, bryn, casey, dev, em]) {
+    await expect(micControl(page)).toBeEnabled()
+    await expect(page.getByRole('heading', { name: '5 participants', exact: true })).toHaveText('5')
     await expect(page.getByText('Connecting', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Retry connection' })).toHaveCount(0)
   }
   await alex.getByRole('button', { name: 'Share screen', exact: true }).click()
   await hasFrames(alex, 'Shared screen video')
-  await expectRoomFits(4)
+  await expectRoomFits(5)
   await bryn.close()
-  await expect(alex.getByRole('heading', { name: '3 participants', exact: true })).toHaveText('3', { timeout: 15_000 })
-  await expectRoomFits(3)
-  await rejected.getByRole('button', { name: 'Retry join' }).click()
-  await expect(alex.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4')
+  await expect(alex.getByRole('heading', { name: '4 participants', exact: true })).toHaveText('4', { timeout: 15_000 })
+  await expectRoomFits(4)
 })

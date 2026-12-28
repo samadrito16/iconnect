@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, type CallSettings } from '../settings'
 import { RelayCredentials } from '../webrtc/ice'
 import { Peer, type MediaTracks, type PeerView } from '../webrtc/peer'
 import { SfuMedia } from '../webrtc/sfu'
+import type { ConnectionStats } from '../webrtc/stats'
 import { linkPreviewEndpoint } from '../config'
 import {
   decodeChatMessage, decodeChatPreview, decodeFileChunk, decodeFileControl,
@@ -27,10 +28,12 @@ export type CallView = {
   receivedChatCount: number
   notice?: string
   sfuRetrying?: boolean
+  localStats: ConnectionStats
 }
 
 export const initialView = (): CallView => ({
   stage: 'Joining', uid: '', roster: {}, presenter: null, peers: {}, sharing: false, messages: [], receivedChatCount: 0,
+  localStats: { video: [] },
 })
 
 export class CallSession {
@@ -40,8 +43,13 @@ export class CallSession {
   private sfu?: SfuMedia
   private sfuRelay?: RelayCredentials
   private messageIds = new Set<string>()
-  private incomingFiles = new Map<string, { header: FileStartMessage; chunks: Uint8Array<ArrayBuffer>[]; receivedBytes: number }>()
-  private objectUrls: string[] = []
+  private incomingFiles = new Map<string, {
+    header: FileStartMessage
+    chunks: Uint8Array<ArrayBuffer>[]
+    receivedBytes: number
+    timer: ReturnType<typeof setTimeout>
+  }>()
+  private messageUrls = new Map<string, string>()
   private peerRebuilds = new Map<string, number>()
   private closed = false
   private reconnectTimer?: ReturnType<typeof setTimeout>
@@ -167,8 +175,12 @@ export class CallSession {
       this.retries = 0
       if (room.usesSfu) {
         const relay = new RelayCredentials(room)
-        const media = new SfuMedia(room, relay, this.settings, (peers, sfuRetrying) => {
-          if (this.sfu === media && this.room === joiningRoom) this.update({ peers, sfuRetrying })
+        const media = new SfuMedia(room, relay, this.settings, (peers, sfuRetrying, localStats) => {
+          if (this.sfu === media && this.room === joiningRoom) this.update({ peers, sfuRetrying, localStats })
+        }, (fromUid, raw) => {
+          if (this.sfu === media && this.room === joiningRoom) this.receiveChat(fromUid, raw)
+        }, (fromUid, data) => {
+          if (this.sfu === media && this.room === joiningRoom) this.receiveMedia(fromUid, data)
         })
         this.sfu = media
         this.sfuRelay = relay
@@ -232,7 +244,8 @@ export class CallSession {
     }
     this.appendChat(message)
     const payload = encodeChatMessage(message)
-    for (const peer of this.peers.values()) peer.sendChat(payload)
+    if (this.sfu) this.sfu.sendChat(payload)
+    else for (const peer of this.peers.values()) peer.sendChat(payload)
     const firstUrl = firstLinkUrl(trimmed)
     if (firstUrl && linkPreviewEndpoint && this.room?.seat) {
       void this.fetchAndAttachPreview(message.id, firstUrl, this.room)
@@ -260,7 +273,8 @@ export class CallSession {
       if (!preview) return
       this.applyPreview(messageId, true, undefined, preview)
       const encoded = encodeChatPreview({ kind: 'preview', id: messageId, preview })
-      for (const peer of this.peers.values()) peer.sendChat(encoded)
+      if (this.sfu) this.sfu.sendChat(encoded)
+      else for (const peer of this.peers.values()) peer.sendChat(encoded)
     } catch {
       // Link previews are best-effort; plain clickable links remain visible.
     }
@@ -310,7 +324,7 @@ export class CallSession {
       const sentAt = Date.now()
       const mime = file.type || 'application/octet-stream'
       const url = URL.createObjectURL(file)
-      this.objectUrls.push(url)
+      this.messageUrls.set(`${uid || 'local'}:${id}`, url)
       this.appendChat({
         id, text: '', sentAt, senderUid: uid || 'local', senderName: this.name, senderColor, local: true,
         attachment: { id, name: file.name, mime, size: file.size, url },
@@ -319,16 +333,29 @@ export class CallSession {
       if (this.closed) return
       const startFrame = encodeFileControl({ kind: 'file-start', id, name: file.name, mime, size: file.size, sentAt })
       const endFrame = encodeFileControl({ kind: 'file-end', id })
-      const peers = [...this.peers.values()]
-      await Promise.all(peers.map(async peer => {
-        if (!await peer.sendMedia(startFrame)) return
-        for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
-          if (this.closed) return
-          const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
-          if (!await peer.sendMedia(chunk)) return
+      if (this.sfu) {
+        const sfu = this.sfu
+        if (await sfu.sendMedia(startFrame)) {
+          let ok = true
+          for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
+            if (this.closed) return
+            const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
+            if (!await sfu.sendMedia(chunk)) { ok = false; break }
+          }
+          if (ok) await sfu.sendMedia(endFrame)
         }
-        await peer.sendMedia(endFrame)
-      }))
+      } else {
+        const peers = [...this.peers.values()]
+        await Promise.all(peers.map(async peer => {
+          if (!await peer.sendMedia(startFrame)) return
+          for (let offset = 0; offset < buffer.byteLength; offset += FILE_CHUNK_BYTES) {
+            if (this.closed) return
+            const chunk = encodeFileChunk(id, buffer.subarray(offset, offset + FILE_CHUNK_BYTES))
+            if (!await peer.sendMedia(chunk)) return
+          }
+          await peer.sendMedia(endFrame)
+        }))
+      }
     }
   }
 
@@ -339,15 +366,27 @@ export class CallSession {
       if (!control) return
       const key = `${fromUid}:${control.id}`
       if (control.kind === 'file-start') {
-        this.incomingFiles.set(key, { header: control, chunks: [], receivedBytes: 0 })
+        if (control.size > 30 * 1024 * 1024) return
+        const existing = this.incomingFiles.get(key)
+        if (existing) clearTimeout(existing.timer)
+        while (this.incomingFiles.size >= 6 ||
+            [...this.incomingFiles.values()].reduce((sum, entry) => sum + entry.header.size, 0) + control.size > 30 * 1024 * 1024) {
+          const oldest = this.incomingFiles.entries().next().value
+          if (!oldest) break
+          clearTimeout(oldest[1].timer)
+          this.incomingFiles.delete(oldest[0])
+        }
+        const timer = setTimeout(() => this.incomingFiles.delete(key), 60_000)
+        this.incomingFiles.set(key, { header: control, chunks: [], receivedBytes: 0, timer })
         return
       }
       const entry = this.incomingFiles.get(key)
       this.incomingFiles.delete(key)
+      clearTimeout(entry?.timer)
       if (!entry) return
       const blob = new Blob(entry.chunks, { type: entry.header.mime })
       const url = URL.createObjectURL(blob)
-      this.objectUrls.push(url)
+      this.messageUrls.set(key, url)
       const { roster, uid } = this.view
       const member = Object.values(roster).find(member => member?.uid === fromUid)
       this.appendChat({
@@ -361,8 +400,9 @@ export class CallSession {
     const chunk = decodeFileChunk(data)
     if (!chunk) return
     const entry = this.incomingFiles.get(`${fromUid}:${chunk.id}`)
-    if (!entry || entry.receivedBytes + chunk.data.byteLength > MAX_FILE_BYTES) return
-    entry.receivedBytes += chunk.data.byteLength
+    const nextBytes = entry ? entry.receivedBytes + chunk.data.byteLength : 0
+    if (!entry || nextBytes > entry.header.size || nextBytes > MAX_FILE_BYTES) return
+    entry.receivedBytes = nextBytes
     entry.chunks.push(new Uint8Array(chunk.data))
   }
 
@@ -371,8 +411,20 @@ export class CallSession {
     if (this.messageIds.has(key)) return
     this.messageIds.add(key)
     if (this.messageIds.size > MAX_CHAT_MESSAGES) this.messageIds.delete(this.messageIds.values().next().value!)
+    const messages = [...this.view.messages, message].slice(-MAX_CHAT_MESSAGES)
+    const retained = new Set(messages.map(item => `${item.local ? 'local' : item.senderUid}:${item.id}`))
+    for (const old of this.view.messages) {
+      const oldKey = `${old.local ? 'local' : old.senderUid}:${old.id}`
+      if (!retained.has(oldKey) && old.attachment?.url) {
+        const url = this.messageUrls.get(oldKey)
+        if (url) {
+          URL.revokeObjectURL(url)
+          this.messageUrls.delete(oldKey)
+        }
+      }
+    }
     this.update({
-      messages: [...this.view.messages, message].slice(-MAX_CHAT_MESSAGES),
+      messages,
       receivedChatCount: this.view.receivedChatCount + Number(!message.local),
     })
   }
@@ -462,8 +514,10 @@ export class CallSession {
     if (this.closed) return
     this.closed = true
     this.messageIds.clear()
+    for (const entry of this.incomingFiles.values()) clearTimeout(entry.timer)
     this.incomingFiles.clear()
-    this.objectUrls.splice(0).forEach(url => URL.revokeObjectURL(url))
+    for (const url of this.messageUrls.values()) URL.revokeObjectURL(url)
+    this.messageUrls.clear()
     this.view = { ...this.view, messages: [], receivedChatCount: 0 }
     window.removeEventListener('online', this.online)
     clearTimeout(this.reconnectTimer)
@@ -476,6 +530,13 @@ export class CallSession {
 
   private setRoster(roster: Roster, room: RoomConnection) {
     const ids = new Set(seats.map(seat => roster[seat]?.uid).filter(Boolean))
+    for (const [key, entry] of this.incomingFiles) {
+      const senderUid = key.slice(0, key.indexOf(':'))
+      if (!ids.has(senderUid)) {
+        clearTimeout(entry.timer)
+        this.incomingFiles.delete(key)
+      }
+    }
     const viewerCount = ids.size - Number(ids.has(this.view.uid))
     this.sfu?.setRoster([...ids].filter((uid): uid is string => Boolean(uid && uid !== this.view.uid)))
     const views = { ...this.view.peers }
@@ -493,9 +554,11 @@ export class CallSession {
     this.update({ roster, peers: views, messages: localColor ? messages.map(message =>
       message.local && !message.senderColor ? { ...message, senderUid: uid, senderColor: localColor } : message,
     ) : messages })
-    for (const member of Object.values(roster)) {
-      if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
-      this.createPeer(member.uid, room, viewerCount)
+    if (!this.sfu) {
+      for (const member of Object.values(roster)) {
+        if (!member || member.uid === this.view.uid || this.peers.has(member.uid)) continue
+        this.createPeer(member.uid, room, viewerCount)
+      }
     }
     if (this.view.screen && this.view.presenter && !this.activePresenter() && !ids.has(this.view.uid)) {
       void this.stopSharing()

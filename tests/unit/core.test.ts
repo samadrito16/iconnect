@@ -6,7 +6,7 @@ import {
   applyTrackConstraints, cameraConstraintsFor, captureScreen, macbookScreenConstraints,
   micConstraintsFor, screenConstraints, screenContentHint, standardScreenConstraints,
 } from '../../src/media/devices'
-import { newRoom, newTeamCode, validRoom, validTeamCode } from '../../src/room'
+import { newRoom, newTeamCode, seats, validRoom, validTeamCode } from '../../src/room'
 import {
   DEFAULT_SETTINGS, loadSettings, presentingCameraCap, sanitizeSettings, saveSettings, SETTINGS_STORAGE_KEY,
 } from '../../src/settings'
@@ -14,7 +14,7 @@ import {
   CAMERA_CODECS, codecPreferenceFor, initialScreenFallback, initialScreenRate,
   MUSIC_AUDIO_BITRATE, nextScreenFallback, nextScreenRate, nextScreenStall, orderVideoCodecs, preferVideoCodecs,
   PRESENTING_CAMERA_BITRATE, PRESENTING_CAMERA_FPS, presentingCameraScale,
-  screenScale, SCREEN_CODECS, tuneSender, videoBitrates, VOICE_AUDIO_BITRATE,
+  screenScale, SCREEN_CODECS, sfuCameraBudget, tuneSender, videoBitrates, VOICE_AUDIO_BITRATE,
 } from '../../src/webrtc/quality'
 import { bitrate, readStats } from '../../src/webrtc/stats'
 import { preferScreenAudio } from '../../src/webrtc/screenAudio'
@@ -32,6 +32,10 @@ it('requests stereo and a higher Opus bitrate only on the screen audio MID', () 
 })
 
 describe('room IDs', () => {
+  it('supports up to 12 room seats', () => {
+    expect(seats).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'])
+  })
+
   it('creates valid, distinct invite IDs and rejects path characters', () => {
     const first = newRoom()
     expect(validRoom(first)).toBe(true)
@@ -179,6 +183,14 @@ describe('sender quality tuning', () => {
 
     const fullCamera = { ...DEFAULT_SETTINGS, cameraBitrate: 10_000_000, screenBitrate: 3_500_000, presentingCameraHeight: 'full' } as const
     expect(videoBitrates(fullCamera, 2, true)).toEqual({ camera: 5_000_000, screen: 1_750_000 })
+  })
+
+  it('scales SFU camera bitrate and resolution down as room occupancy grows past four people', () => {
+    const hdTrack = { getSettings: () => ({ width: 1920, height: 1080 }) } as MediaStreamTrack
+    expect(sfuCameraBudget(DEFAULT_SETTINGS, 3, false, hdTrack)).toEqual({ maxBitrate: 5_000_000, scale: 1 })
+    expect(sfuCameraBudget(DEFAULT_SETTINGS, 5, false, hdTrack)).toEqual({ maxBitrate: 1_500_000, scale: 1.5 })
+    expect(sfuCameraBudget(DEFAULT_SETTINGS, 10, false, hdTrack)).toEqual({ maxBitrate: 700_000, scale: 2.25 })
+    expect(sfuCameraBudget({ ...DEFAULT_SETTINGS, cameraBitrate: 1_000_000 }, 5, false, hdTrack).maxBitrate).toBe(1_000_000)
   })
 
   it('keeps the screen frame-rate target when full parameter tuning fails', async () => {

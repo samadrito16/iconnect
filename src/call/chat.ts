@@ -117,14 +117,12 @@ export function sanitizeLinkPreview(raw: unknown): ChatLinkPreview | undefined {
     ? candidate.description.trim().slice(0, 280) : undefined
   const siteName = typeof candidate.siteName === 'string' && candidate.siteName.trim()
     ? candidate.siteName.trim().slice(0, 80) : undefined
-  const image = validHttpUrl(candidate.image) ? candidate.image : undefined
-  if (!title && !description && !image) return
+  if (!title && !description) return
   return {
     url: candidate.url,
     ...(title ? { title } : {}),
     ...(description ? { description } : {}),
     ...(siteName ? { siteName } : {}),
-    ...(image ? { image } : {}),
   }
 }
 

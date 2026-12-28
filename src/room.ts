@@ -1,4 +1,5 @@
-export const seats = ['1', '2', '3', '4'] as const
+export const MAX_SEATS = 12
+export const seats = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'] as const
 export type Seat = (typeof seats)[number]
 export type Member = { uid: string; name: string; camera: boolean; mic: boolean; mediaTransport?: 'sfu' }
 export type Roster = Partial<Record<Seat, Member>>
