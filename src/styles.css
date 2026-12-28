@@ -600,8 +600,8 @@ body:has(.in-call) { min-height: 0; }
 :is(.call:not(.solo-call, .pinned-call, .screen-share, .many-call) .call-stage:not(.presenting) .call-grid:not(.split-camera-grid), .camera-group-grid:not([data-gallery-cols])) > .camera-tile:nth-child(odd):last-child {
   grid-column: 2 / span 2;
 }
-.call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid:not(.split-camera-grid),
-.call.many-call .camera-group-grid {
+.call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid:not(.split-camera-grid, [data-gallery-cols]),
+.call.many-call .camera-group-grid:not([data-gallery-cols]) {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }
 .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid:not(.split-camera-grid, [data-gallery-cols]) > .camera-tile,
@@ -613,56 +613,126 @@ body:has(.in-call) { min-height: 0; }
   grid-column: span 1;
 }
 @media (min-width: 761px), (orientation: landscape) {
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] {
-    height: 100%;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    grid-template-rows: repeat(var(--gallery-rows, 3), minmax(0, 1fr));
-    align-content: stretch;
-    overflow: hidden;
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) {
+    container-type: size;
+    --tile-label-h: 42px;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile {
+  .call.group-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) {
+    --tile-label-h: 30px;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="2"] {
+    --gallery-cols: 2;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="2"] > .camera-tile {
     grid-column: span 2;
     min-height: 0;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 1):last-child {
-    grid-column: 3 / span 2;
-  }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 1):nth-last-child(2) {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="2"] > .camera-tile:nth-child(odd):last-child {
     grid-column: 2 / span 2;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 2):last-child {
-    grid-column: 4 / span 2;
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] {
+    --gallery-cols: 3;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] {
-    height: 100%;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-    grid-template-rows: repeat(var(--gallery-rows, 3), minmax(0, 1fr));
-    align-content: stretch;
-    overflow: hidden;
-  }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile {
     grid-column: span 2;
     min-height: 0;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):last-child {
-    grid-column: 4 / span 2;
-  }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):nth-last-child(2) {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 1):last-child {
     grid-column: 3 / span 2;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 2):last-child {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 1):nth-last-child(2) {
+    grid-column: 2 / span 2;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="3"] > .camera-tile:nth-child(3n + 2):last-child {
+    grid-column: 4 / span 2;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] {
+    --gallery-cols: 4;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile {
+    grid-column: span 2;
+    min-height: 0;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):last-child {
+    grid-column: 4 / span 2;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):nth-last-child(2) {
+    grid-column: 3 / span 2;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 2):last-child {
     grid-column: 5 / span 2;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):nth-last-child(3) {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 1):nth-last-child(3) {
     grid-column: 2 / span 2;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 2):nth-last-child(2) {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 2):nth-last-child(2) {
     grid-column: 4 / span 2;
   }
-  .call.many-call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 3):last-child {
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) :is(.call-grid, .camera-group-grid)[data-gallery-cols="4"] > .camera-tile:nth-child(4n + 3):last-child {
     grid-column: 6 / span 2;
   }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid[data-gallery-cols] {
+    --gallery-max-w: calc(((100cqh - (var(--gallery-rows, 2) - 1) * 8px) / var(--gallery-rows, 2) - var(--tile-label-h, 30px)) * 16 / 9 * var(--gallery-cols, 2) + (var(--gallery-cols, 2) - 1) * 8px);
+    --gallery-max-h: calc(((100cqw - (var(--gallery-cols, 2) - 1) * 8px) / var(--gallery-cols, 2) * 9 / 16 + var(--tile-label-h, 30px)) * var(--gallery-rows, 2) + (var(--gallery-rows, 2) - 1) * 8px);
+    width: min(100%, max(220px, var(--gallery-max-w)));
+    height: min(100%, max(120px, var(--gallery-max-h)));
+    justify-self: center;
+    align-self: center;
+    grid-template-rows: repeat(var(--gallery-rows, 2), minmax(0, 1fr));
+    align-content: stretch;
+    overflow: hidden;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .call-grid.split-camera-grid {
+    --gallery-max-w: calc(((100cqh - (var(--split-rows, 2) - 1) * 8px) / var(--split-rows, 2) - var(--tile-label-h, 30px)) * 16 / 9 * var(--split-cols, 2) + (var(--split-cols, 2) - 1) * 8px);
+    --gallery-max-h: calc(((100cqw - (var(--split-cols, 2) - 1) * 8px) / var(--split-cols, 2) * 9 / 16 + var(--tile-label-h, 30px)) * var(--split-rows, 2) + (var(--split-rows, 2) - 1) * 8px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(100%, max(220px, var(--gallery-max-w)));
+    height: min(100%, max(120px, var(--gallery-max-h)));
+    justify-self: center;
+    align-self: center;
+    overflow: hidden;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .split-camera-grid .camera-on-group {
+    flex: var(--split-on-rows, 1) 1 0;
+    min-height: 0;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .split-camera-grid .camera-off-group {
+    flex: var(--split-off-rows, 1) 1 0;
+    min-height: 0;
+  }
+  .call:not(.solo-call, .pinned-call, .screen-share) .call-stage:not(.presenting) .split-camera-grid .camera-group-grid[data-gallery-cols] {
+    height: 100%;
+    grid-template-rows: repeat(var(--gallery-rows, 1), minmax(0, 1fr));
+    align-content: stretch;
+    overflow: hidden;
+  }
   :is(.call-grid, .camera-group-grid)[data-gallery-cols] .tile-frame {
+    aspect-ratio: auto;
+    min-height: 0;
+    height: 100%;
+  }
+  .call-stage.camera-spotlight:has(.call-grid[data-spotlight-cols="2"]) {
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 24vw, 320px);
+  }
+  .call-stage.camera-spotlight .call-grid {
+    height: min(100%, calc(var(--spotlight-rows, 1) * 140px));
+    align-self: center;
+    grid-template-rows: repeat(var(--spotlight-rows, 1), minmax(0, 1fr));
+    align-content: stretch;
+    overflow: hidden;
+  }
+  .call-stage.camera-spotlight .call-grid[data-spotlight-cols="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .call-stage.camera-spotlight .call-grid .camera-tile {
+    min-height: 0;
+  }
+  .call-stage.camera-spotlight .call-grid .tile-frame {
     aspect-ratio: auto;
     min-height: 0;
     height: 100%;
@@ -901,9 +971,9 @@ body:has(.in-call) { min-height: 0; }
 .call-grid .avatar { width: min(82px, 65cqh, 60%); }
 :is(.group-call, .pinned-call) .tile-label { min-height: 26px; padding: 3px 8px; }
 :is(.group-call, .pinned-call) .tile-frame video { object-fit: contain; }
-.pinned-call .call-grid { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) clamp(128px, 26%, 230px); }
-.pinned-call .call-grid:has(> :nth-child(3)) { grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.pinned-call .call-grid:has(> :nth-child(4)) { grid-template-rows: repeat(3, minmax(0, 1fr)); }
+.pinned-call .call-grid { grid-template-rows: repeat(var(--pinned-rows, 1), minmax(0, 1fr)); grid-template-columns: minmax(0, 1fr) clamp(128px, 26%, 230px); overflow: hidden; }
+.pinned-call .call-grid:has(> :nth-child(3)) { grid-template-rows: repeat(var(--pinned-rows, 2), minmax(0, 1fr)); }
+.pinned-call .call-grid:has(> :nth-child(4)) { grid-template-rows: repeat(var(--pinned-rows, 3), minmax(0, 1fr)); }
 .pinned-call .camera-tile.pinned { grid-area: 1 / 1 / -1 / 2; }
 .pinned-call .camera-tile:not(.pinned) { grid-column: 2; }
 .screen-stage { min-height: 0; display: flex; flex-direction: column; border-color: var(--line); view-transition-name: screen-stage; }

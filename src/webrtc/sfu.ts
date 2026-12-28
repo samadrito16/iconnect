@@ -76,6 +76,7 @@ export class SfuMedia {
     private onChat?: (fromUid: string, raw: string, receipt: boolean) => void,
     private onMedia?: (fromUid: string, data: string | ArrayBuffer, receipt: boolean) => void,
     private onReceipt?: (fromUid: string, id: string) => void,
+    private onDeliveryReady?: () => void,
   ) {
     if (!turnEndpoint) throw new Error('This room requires a configured Cloudflare Worker.')
     this.endpoint = new URL('/sfu', turnEndpoint).href
@@ -293,7 +294,9 @@ export class SfuMedia {
           if (frame.type === 'publications') {
             const publications = parsePublications(frame.publications)
             if (!publications) return
+            const wasReady = this.deliveryReady
             this.deliveryReady = frame.delivery === true
+            if (this.deliveryReady && !wasReady) this.onDeliveryReady?.()
             const initial = !this.publications
             this.snapshotVersion++
             this.publications = publications
@@ -318,6 +321,7 @@ export class SfuMedia {
       socket.onclose = () => {
         if (this.closed || this.socket !== socket) return
         this.socket = undefined
+        this.deliveryReady = false
         this.nextListAt = 0
         this.scheduleSocketRetry()
         this.wake(jitter(2_000))

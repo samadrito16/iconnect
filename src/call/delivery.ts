@@ -83,6 +83,18 @@ export class RoomDelivery {
     this.pump()
   }
 
+  flush() {
+    const now = Date.now()
+    let changed = false
+    for (const job of this.jobs.values()) {
+      if (!job.controller && job.attempts < maxAttempts && job.retryAt > now) {
+        job.retryAt = now
+        changed = true
+      }
+    }
+    if (changed) this.pump()
+  }
+
   remove(id: string) {
     this.jobs.get(id)?.controller?.abort()
     this.jobs.delete(id)

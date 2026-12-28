@@ -58,3 +58,20 @@ it('treats a message with zero recipients as undelivered', () => {
   expect(send).not.toHaveBeenCalled()
   expect(status).toHaveBeenCalledWith('alone', expect.objectContaining({ state: 'failed', total: 0 }))
 })
+
+it('flushes queued messages immediately when delivery becomes ready without waiting for backoff', async () => {
+  vi.useFakeTimers()
+  const status = vi.fn()
+  const delivery = new RoomDelivery(status)
+  let ready = false
+  const send = vi.fn(async () => ready)
+  delivery.enqueue('early', ['alex'], send)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(send).toHaveBeenCalledTimes(1)
+  ready = true
+  delivery.flush()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(send).toHaveBeenCalledTimes(2)
+  delivery.acknowledge('early', 'alex')
+  expect(status.mock.lastCall?.[1]).toMatchObject({ state: 'delivered', received: 1 })
+})

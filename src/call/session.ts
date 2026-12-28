@@ -235,6 +235,8 @@ export class CallSession {
           if (this.sfu === media && this.room === joiningRoom) this.receiveMedia(fromUid, data, receipt)
         }, (fromUid, id) => {
           if (this.sfu === media && this.room === joiningRoom) this.delivery.acknowledge(id, fromUid)
+        }, () => {
+          if (this.sfu === media && this.room === joiningRoom) this.delivery.flush()
         })
         this.sfu = media
         this.sfuRelay = relay

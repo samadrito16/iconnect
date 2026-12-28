@@ -15,6 +15,12 @@ import { presentingCameraMaxHeight, type CallSettings } from '../settings'
 import type { CameraRid } from '../webrtc/sfuProtocol'
 import { seats } from '../room'
 
+function galleryDimensions(count: number, minCols = 2) {
+  if (count < 1) return undefined
+  const cols = count >= 10 ? 4 : count >= 5 ? 3 : Math.max(minCols, Math.min(2, count))
+  return { cols, rows: Math.ceil(count / cols) }
+}
+
 export function CallRoom({ view, session, local, name, invite, settings, settingsButton, leave }: {
   view: CallView; session: CallSession; local: MediaStream; name: string; invite: string; settings: CallSettings
   settingsButton: ReactNode; leave: () => void
@@ -156,14 +162,28 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
     layoutMode,
     presentingRid,
   )
-  const galleryTileCount = !hasScreen && !pinLayout && !solo && !spotlightLayout && !splitCameraLayout ? allTiles.length : 0
-  const galleryCols = galleryTileCount >= 5 ? (galleryTileCount >= 10 ? 4 : 3) : undefined
-  const galleryRows = galleryCols ? Math.ceil(galleryTileCount / galleryCols) : undefined
-  const galleryStyle = galleryRows ? ({ '--gallery-rows': galleryRows } as CSSProperties) : undefined
-  const onGroupCount = splitCameraLayout && !hasScreen && !pinLayout && !solo ? onTiles.length : 0
-  const onGroupCols = onGroupCount >= 5 ? (onGroupCount >= 10 ? 4 : 3) : undefined
-  const onGroupRows = onGroupCols ? Math.ceil(onGroupCount / onGroupCols) : undefined
-  const onGroupStyle = onGroupRows ? ({ '--gallery-rows': onGroupRows } as CSSProperties) : undefined
+  const galleryDims = !hasScreen && !pinLayout && !solo && !spotlightLayout && !splitCameraLayout && allTiles.length >= 2
+    ? galleryDimensions(allTiles.length) : undefined
+  const galleryCols = galleryDims?.cols
+  const galleryStyle = galleryDims ? ({ '--gallery-rows': galleryDims.rows } as CSSProperties) : undefined
+  const onGroupDims = splitCameraLayout && !hasScreen && !pinLayout && !solo ? galleryDimensions(onTiles.length) : undefined
+  const offGroupDims = splitCameraLayout && !hasScreen && !pinLayout && !solo ? galleryDimensions(offTiles.length, 2) : undefined
+  const onGroupCols = onGroupDims?.cols
+  const offGroupCols = offGroupDims?.cols
+  const onGroupStyle = onGroupDims ? ({ '--gallery-rows': onGroupDims.rows } as CSSProperties) : undefined
+  const offGroupStyle = offGroupDims ? ({ '--gallery-rows': offGroupDims.rows } as CSSProperties) : undefined
+  const splitGridStyle = onGroupDims && offGroupDims ? ({
+    '--split-cols': Math.max(onGroupDims.cols, offGroupDims.cols),
+    '--split-rows': onGroupDims.rows + offGroupDims.rows,
+    '--split-on-rows': onGroupDims.rows,
+    '--split-off-rows': offGroupDims.rows,
+  } as CSSProperties) : undefined
+  const spotlightCols = spotlightLayout ? (offTiles.length >= 5 ? 2 : 1) : undefined
+  const spotlightStyle = spotlightLayout && spotlightCols
+    ? ({ '--spotlight-rows': Math.ceil(offTiles.length / spotlightCols) } as CSSProperties) : undefined
+  const pinnedGridStyle = pinLayout
+    ? ({ '--pinned-rows': Math.max(1, allTiles.length - 1) } as CSSProperties) : undefined
+  const gridStyle = galleryStyle ?? splitGridStyle ?? spotlightStyle ?? pinnedGridStyle
 
   useEffect(() => {
     if (!hasScreen) setGalleryShare(undefined)
@@ -295,12 +315,12 @@ export function CallRoom({ view, session, local, name, invite, settings, setting
             reconnecting={screenReconnecting} />}
           {spotlightLayout && <div className="spotlight-stage">{onTiles[0].element}</div>}
           <section className={`call-grid${splitCameraLayout ? ' split-camera-grid' : ''}`} aria-label="Participants"
-            data-gallery-cols={galleryCols} style={galleryStyle}
+            data-gallery-cols={galleryCols} data-spotlight-cols={spotlightCols} style={gridStyle}
             tabIndex={presentingStage ? 0 : undefined}>
             {spotlightLayout ? offTiles.map(tile => tile.element)
               : splitCameraLayout ? <>
                 <div className="camera-group-grid camera-on-group" data-gallery-cols={onGroupCols} style={onGroupStyle}>{onTiles.map(tile => tile.element)}</div>
-                <div className="camera-group-grid camera-off-group">{offTiles.map(tile => tile.element)}</div>
+                <div className="camera-group-grid camera-off-group" data-gallery-cols={offGroupCols} style={offGroupStyle}>{offTiles.map(tile => tile.element)}</div>
               </>
               : allTiles.map(tile => tile.element)}
           </section>

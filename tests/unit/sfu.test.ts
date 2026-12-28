@@ -75,7 +75,8 @@ it('uses socket snapshots, keeps healthy media through socket loss and gives ICE
   }))
   const room = { roomId: 'c'.repeat(32), seat: '1', getToken: async () => 'token' } as RoomConnection
   const relay = { get: async () => [] } as unknown as RelayCredentials
-  const media = new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {})
+  const onDeliveryReady = vi.fn()
+  const media = new SfuMedia(room, relay, DEFAULT_SETTINGS, () => {}, undefined, undefined, undefined, onDeliveryReady)
   try {
     media.setRoster(['alex', 'bryn'])
     media.start()
@@ -84,11 +85,13 @@ it('uses socket snapshots, keeps healthy media through socket loss and gives ICE
     await vi.advanceTimersByTimeAsync(1)
     expect(operations).toEqual(['subscribe', 'answer'])
     expect(media.sendDelivery('chat', 'hello', ['alex'])).toBe(false)
+    expect(onDeliveryReady).not.toHaveBeenCalled()
     expect(frames).toHaveLength(0)
     const receiver = connections[0]
 
     publications = [track, other]
     sockets[0].snapshot(publications, true)
+    expect(onDeliveryReady).toHaveBeenCalledTimes(1)
     expect(media.sendDelivery('chat', 'hello', ['alex'])).toBe(true)
     expect(JSON.parse(frames[0])).toEqual({ type: 'chat', payload: 'hello', to: ['alex'] })
     await vi.advanceTimersByTimeAsync(1)
